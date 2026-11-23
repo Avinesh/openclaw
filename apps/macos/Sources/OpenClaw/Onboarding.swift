@@ -808,7 +808,9 @@ struct OnboardingView: View {
             return "Use this Mac"
         }
         if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
-        return self.currentPage == self.pageCount - 1 ? "Finish" : "Next"
+        // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
+        let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex
+        return finishes ? "Finish" : "Next"
     }
 
     var isCLIBlocking: Bool {

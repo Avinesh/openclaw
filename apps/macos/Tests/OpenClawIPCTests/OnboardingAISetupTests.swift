@@ -3545,17 +3545,18 @@ struct OnboardingAISetupTests {
                     #expect(events.persistenceCalls == 3)
                 } else {
                     try await harness.recorder.waitForMethod("openclaw.setup.detect")
-                    // AI setup is the last page: a verified test finishes onboarding itself.
+                    // AI setup is the last page, but a verified test finishes onboarding itself,
+                    // so its blocked button never promises a "Finish" click.
                     try await TestWait.state("manual AI setup controls") {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Finish"] == false &&
+                        return ax.actions["Next"] == false && ax.actions["Finish"] == nil &&
                             ax.actions.contains { $0.key.contains("API Keys") && $0.value }
                     }
                     try await pressOnboardingEntryButton("API Keys", in: hosting)
                     try await TestWait.state("API key provider form") {
                         let ax = try await inspectAISetupAccessibility(hosting)
                         return model.showManualEntry && ax.labels.contains("OpenAI API key") &&
-                            ax.actions["Finish"] == false
+                            ax.actions["Next"] == false
                     }
                     #expect(events.persistenceCalls == 4)
                 }
