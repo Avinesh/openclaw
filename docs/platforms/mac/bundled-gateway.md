@@ -26,12 +26,12 @@ This page covers local hosting, updates, recovery, and runtime details.
 On a fresh setup, choose **Use this Mac** on the welcome screen. The app
 prepares its runtime, starts the Gateway, and continues to AI setup.
 
-- **Getting things ready** shows each step. If one fails, the error stays on
-  that page and **Try again** retries it.
+- **Getting things ready** shows each step. If a step fails, the error stays on
+  that page so you can choose **Try again**.
 - Existing configurations keep their connection.
 - Setup needs no runtime download, Terminal, Homebrew, or administrator access.
   Connecting an AI provider may still need internet access.
-- Closing setup early leaves onboarding unfinished; reopen it from the app menu.
+- Closing setup early leaves it unfinished; reopen it from the app menu.
 
 See [Onboarding (macOS app)](/start/onboarding) for the full flow.
 

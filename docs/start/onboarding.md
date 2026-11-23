@@ -26,11 +26,11 @@ Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 
 1. Choose **Use this Mac**. The app prepares its runtime and starts a local
    Gateway, showing each step as it runs.
-2. Connect your AI. Setup must pass a live AI test.
+2. Connect your AI. OpenClaw checks the connection with a live AI test.
 3. When the test passes, setup closes and the dashboard opens.
 
-An already configured model is kept. To use a Gateway on another computer,
-choose **On another computer** before continuing.
+If you already have a model configured, OpenClaw keeps it. To connect to a
+Gateway on another computer, select **On another computer** before continuing.
 
 Existing configurations and saved connections keep their settings; setup does
 not automatically switch to a discovered Gateway. Nix mode and
@@ -121,8 +121,8 @@ any local process connect; use it only on a fully trusted machine.
 <Step title="Prepare the local runtime">
 <a id="cli" />
 **Getting things ready** shows each step while the app prepares its runtime
-and starts the Gateway. If a step fails, the error stays on this page; choose
-**Try again** to retry it. This step appears only when local runtime setup is
+and starts the Gateway. If a step fails, the error stays on this page and you
+can choose **Try again**. This step appears only when local runtime setup is
 needed. Connecting to an independently managed Gateway skips installation
 without taking over its CLI or service. See
 [Gateway on macOS](/platforms/mac/bundled-gateway#automatic-setup) for runtime details.
@@ -134,8 +134,8 @@ if you want to use Git.
 <Step title="Connect your AI">
 Choose a detected connection, sign in to a provider, or enter an API key or
 token. The manual picker waits for your choice before testing, installing,
-or saving anything. Setup must pass a live AI test; when it passes, setup
-finishes and the dashboard opens.
+or saving anything. OpenClaw verifies your connection with a live AI test, then finishes setup and
+opens the dashboard.
 
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.

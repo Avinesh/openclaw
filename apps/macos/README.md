@@ -124,16 +124,17 @@ test proof as incomplete and requires the exact commit's `macos-swift` CI result
 ## Onboarding development
 
 The welcome page asks where OpenClaw runs. **On this Mac** is selected by
-default, so **Use this Mac** commits local setup in one action. **On another
+default, so **Use this Mac** starts local setup directly. **On another
 computer** opens the remote finder, which reuses network discovery, trusted
 connection settings, and browser Gateway sign-in. Discovery advertisements
 never establish trust. Browsing starts only when **Nearby** is chosen, because
 it makes macOS ask for Local Network access; the welcome page checks only this
-Mac's Gateway port. Local and remote setup retain the runtime and live
-inference gates; a verified AI connection finishes onboarding and opens the
-dashboard destination chosen by AI setup, without a final tour. Builds with
-OpenClaw ID first offer optional reachability. **Set up later** starts no
-Gateway; it and node or browser-Gateway completions end on a short ready page.
+Mac's Gateway port. Local setup prepares the runtime, and both local and
+remote setup require a live inference check. Once an AI connection is
+verified, onboarding closes and opens the dashboard destination chosen by AI
+setup (builds with OpenClaw ID offer optional reachability first). **Set up
+later** starts no Gateway; it ends on a short ready page, along with node and
+browser-Gateway completions.
 
 Native OpenClaw ID enrollment is not implemented in this build. The production
 `OnboardingOpenClawIDService` reports that limitation; it cannot report a linked
