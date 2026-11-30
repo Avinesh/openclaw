@@ -32,9 +32,12 @@ export function resolveModelCatalogAccessPrograms(params: {
   ) {
     return undefined;
   }
-  const outcomes = native
-    ? snapshot.nativeProviderOutcomes?.[runtimeId]
-    : snapshot.providerOutcomes;
+  const nativeOutcomes = snapshot.nativeProviderOutcomes;
+  const outcomes = !native
+    ? snapshot.providerOutcomes
+    : nativeOutcomes && Object.hasOwn(nativeOutcomes, runtimeId)
+      ? nativeOutcomes[runtimeId]
+      : undefined;
   const outcome = outcomes?.find(
     (candidate) =>
       normalizeProviderId(candidate.provider) === provider &&

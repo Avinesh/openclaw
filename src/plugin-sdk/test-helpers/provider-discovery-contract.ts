@@ -275,7 +275,8 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
         const baseUrl = "https://copilot-proxy.example.com";
         const bearer = "exchanged-request-token-" + source;
         resolveCopilotRuntimeAuthMock.mockResolvedValueOnce({ apiKey: bearer, baseUrl });
-        const data = profileId ? [{ id: "account-only", model_picker_enabled: true }] : [];
+        const model = { id: "account-only" };
+        const data = profileId ? [{ ...model, model_picker_enabled: true }] : [];
         const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data }));
         const observe = vi.fn();
         const listed = await runObservedProviderCatalog(
@@ -302,10 +303,7 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
           "Bearer " + bearer,
         );
         expect(listed).toEqual({
-          provider: {
-            baseUrl,
-            models: data.map(({ id: modelId }) => expect.objectContaining({ id: modelId })),
-          },
+          provider: { baseUrl, models: profileId ? [expect.objectContaining(model)] : [] },
           outcomes: [{ provider: id, ...(profileId ? { profileId } : {}), status: "ready" }],
         });
         expect(JSON.stringify(listed)).not.toContain(bearer);
