@@ -446,7 +446,7 @@ export async function planOpenClawModelsJson(params: {
           resolvePluginModelCatalogOwnerPluginId({
             providerId,
             pluginMetadataSnapshot: partitionMetadataSnapshot,
-            includeCliBackends: true,
+            catalogKind: "generated",
           })));
     const skipReason = findUnwritableProviderReason(providerId, provider);
     if (skipReason) {

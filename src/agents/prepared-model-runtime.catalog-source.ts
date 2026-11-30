@@ -231,18 +231,12 @@ export function prepareRetainedProviderCatalog(
     ]) {
       staticRows.add(keyOf(row));
     }
-    const fullOnly = new Set<string>();
-    for (const row of retainedInventory.catalog.entries) {
-      const provider = normalizeProvider(row.provider);
-      if (
-        !row.nativeRuntime &&
-        retainedInventory.passiveProviderSources.has(provider) &&
-        !staticRows.has(keyOf(row))
-      ) {
-        fullOnly.add(provider);
-      }
-    }
-    unretainedProviders.push(...fullOnly);
+    const fullOnly = new Set(
+      retainedInventory.catalog.entries
+        .filter((row) => !row.nativeRuntime && !staticRows.has(keyOf(row)))
+        .map((row) => normalizeProvider(row.provider)),
+    );
+    unretainedProviders.push(...fullOnly.intersection(retainedInventory.passiveProviderSources));
   }
   // Only prepared facts escape; callbacks here would retain the previous inventory.
   return {

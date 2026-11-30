@@ -260,12 +260,17 @@ export function readGeneratedPluginModelCatalogProviders<
     asOptionalRecord(params.parsedCatalog)?.listingFingerprints,
   );
   const admitted: Record<string, T> = {};
-  for (const [key, row] of Object.entries(params.providers)) {
-    const provider = normalizeProviderId(key);
-    if (params.liveProviderIds?.includes(provider)) {
+  const savedRows = new Map(Object.entries(params.providers));
+  // The planner names the exact keys it observed. A saved alias is not a fresh listing.
+  for (const key of params.liveProviderIds ?? []) {
+    const row = savedRows.get(key);
+    if (row) {
       admitted[key] = row;
-      continue;
+      savedRows.delete(key);
     }
+  }
+  for (const [key, row] of savedRows) {
+    const provider = normalizeProviderId(key);
     const saved = fingerprints?.[provider];
     const method = typeof saved === "string" && saved.split(":", 1)[0];
     if (

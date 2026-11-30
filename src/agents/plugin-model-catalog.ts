@@ -696,8 +696,8 @@ export type PluginModelCatalogMetadataSnapshot = Pick<PluginMetadataSnapshot, "o
 export function resolvePluginModelCatalogOwnerPluginId(params: {
   providerId: string;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
-  /** Generated catalogs may publish a CLI backend's models (claude-cli/<model>). */
-  includeCliBackends?: boolean;
+  /** Generated catalogs can include CLI models; account inventory cannot attest a CLI backend. */
+  catalogKind?: "generated" | "account";
 }): string | undefined {
   const snapshot = params.pluginMetadataSnapshot;
   const owners = snapshot?.owners;
@@ -705,11 +705,15 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
     return undefined;
   }
   const providerId = normalizeProviderId(params.providerId);
+  const cliOwners = owners.cliBackends.get(providerId);
+  if (params.catalogKind === "account" && cliOwners?.length) {
+    return undefined;
+  }
   const candidates = [
     owners.modelCatalogProviders.get(providerId),
     owners.providers.get(providerId),
     owners.setupProviders.get(providerId),
-    params.includeCliBackends ? owners.cliBackends.get(providerId) : undefined,
+    params.catalogKind === "generated" ? cliOwners : undefined,
   ].find((entry): entry is readonly string[] => Boolean(entry?.length));
   const pluginId = candidates?.length === 1 ? candidates[0] : undefined;
   if (!pluginId) {
@@ -750,7 +754,7 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
         resolvePluginModelCatalogOwnerPluginId({
           providerId,
           pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-          includeCliBackends: true,
+          catalogKind: "generated",
         }) === params.catalogPluginId &&
         isProviderCatalogSourceAllowed({
           provider: providerId,

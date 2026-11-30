@@ -66,6 +66,7 @@ export function getPluginModelCatalogBinding(params: {
     resolvePluginModelCatalogOwnerPluginId({
       providerId: provider,
       pluginMetadataSnapshot: metadata,
+      catalogKind: "account",
     }) !== pluginId
   ) {
     return undefined;
@@ -81,10 +82,7 @@ export function getPluginModelCatalogBinding(params: {
   const target = normalizeProviderId(
     plugin.modelCatalog?.aliases?.[provider]?.provider ?? provider,
   );
-  if (
-    plugin.modelCatalog?.providers?.[target]?.authScope === "plugin" ||
-    metadata.owners.cliBackends.has(provider)
-  ) {
+  if (plugin.modelCatalog?.providers?.[target]?.authScope === "plugin") {
     return undefined;
   }
 
