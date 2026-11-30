@@ -302,7 +302,10 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
           "Bearer " + bearer,
         );
         expect(listed).toEqual({
-          provider: { baseUrl, models: data.map(({ id }) => expect.objectContaining({ id })) },
+          provider: {
+            baseUrl,
+            models: data.map(({ id: modelId }) => expect.objectContaining({ id: modelId })),
+          },
           outcomes: [{ provider: id, ...(profileId ? { profileId } : {}), status: "ready" }],
         });
         expect(JSON.stringify(listed)).not.toContain(bearer);
