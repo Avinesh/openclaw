@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
 /** Public GitHub Copilot host used when no data-residency domain is configured. */
 export const PUBLIC_GITHUB_COPILOT_DOMAIN = "github.com";
-export const GITHUB_COPILOT_DOMAIN_ENV = "COPILOT_GITHUB_DOMAIN";
 const GHE_DATA_RESIDENCY_HOST = /^[a-z0-9-]+\.ghe\.com$/;
 
 export function isSupportedGithubCopilotDomain(raw: string | undefined | null): boolean {
@@ -58,7 +57,7 @@ export function resolveGithubCopilotDomain(params?: {
   config?: OpenClawConfig;
 }): string {
   const env = params?.env ?? process.env;
-  const fromEnv = env[GITHUB_COPILOT_DOMAIN_ENV]?.trim();
+  const fromEnv = env.COPILOT_GITHUB_DOMAIN?.trim();
   if (fromEnv) {
     return normalizeGithubCopilotDomain(fromEnv);
   }

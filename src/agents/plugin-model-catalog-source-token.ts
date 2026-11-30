@@ -1,6 +1,5 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { GITHUB_COPILOT_DOMAIN_ENV } from "../../extensions/github-copilot/api.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { canResolveEnvSecretRefInReadOnlyPath } from "../plugin-sdk/secret-ref-readonly.internal.js";
 import type { PluginManifestSetupProvider } from "../plugins/manifest-types.js";
@@ -121,7 +120,7 @@ export function fingerprintProviderSourceTokenSelection(params: {
     // Provider insertion order and host eligibility can differ. Preserve the lone
     // ended generation, but never hide its withdrawal when a sibling can take over.
     candidates: hasAlternative ? unfenced : profiles.map(([id]) => id),
-    route: [env[GITHUB_COPILOT_DOMAIN_ENV]],
+    route: [env.COPILOT_GITHUB_DOMAIN],
     order:
       findNormalizedProviderValue(store.order, realm) ??
       findNormalizedProviderValue(config.auth?.order, realm),
