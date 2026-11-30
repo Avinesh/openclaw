@@ -20,7 +20,10 @@ import type {
   ModelAuthAvailabilityRef,
   ModelAuthAvailabilityResolver,
 } from "./model-auth-availability.types.js";
-import { resolveCliRuntimeExecutionProvider } from "./model-runtime-aliases.js";
+import {
+  resolveCliRuntimeExecutionProvider,
+  type CliRuntimeAuthDirectories,
+} from "./model-runtime-aliases.js";
 import type { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 import {
   collectPreparedModelRuntimeConfiguredRefs,
@@ -34,6 +37,7 @@ export function createCliRuntimeModelAuthEvaluator(
     authStore: AuthProfileStore;
     agentId?: string;
     metadataSnapshot?: PluginMetadataSnapshot;
+    preparedCliRuntimeAuthDirectories?: CliRuntimeAuthDirectories;
     preparedRuntimeAuthStore?: AuthProfileStore;
     preparedRuntimeAuthModes?: PreparedAgentCredentialModes;
     preparedSyntheticAuthComplete?: boolean;
@@ -67,7 +71,10 @@ export function createCliRuntimeModelAuthEvaluator(
               modelId: ref.modelId,
               authProfileId: selectedProfileId,
               metadataSnapshot: params.metadataSnapshot,
-              preparedAuthStore: params.preparedRuntimeAuthStore,
+              // A live catalog pins directories, not the account order of future rows.
+              ...(params.preparedCliRuntimeAuthDirectories
+                ? { preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories }
+                : { preparedAuthStore: params.preparedRuntimeAuthStore }),
             },
             configuredRuntimePolicy,
           ) ?? normalizedProvider);
