@@ -39,8 +39,10 @@ function projectLevelMap<T extends string | null>(
 function projectModel(
   model: ModelDefinitionConfig,
   declared?: string,
+  configuredEndpoint?: string,
 ): ModelDefinitionConfig | undefined {
-  if (model.baseUrl !== undefined && !cacheableEndpoint(model.baseUrl, declared)) {
+  const baseUrl = model.baseUrl === configuredEndpoint ? undefined : model.baseUrl;
+  if (baseUrl !== undefined && !cacheableEndpoint(baseUrl, declared)) {
     return undefined;
   }
   const inference = model.inference && ModelInferenceCapabilitiesSchema.safeParse(model.inference);
@@ -61,7 +63,7 @@ function projectModel(
     id: model.id,
     name: model.name,
     api: model.api,
-    baseUrl: model.baseUrl,
+    baseUrl,
     reasoning: model.reasoning,
     input: model.input,
     cost: cost && {
@@ -104,16 +106,22 @@ function projectModel(
 export function projectPluginModelCatalogProvider(
   provider: ModelProviderConfig,
   declared?: string,
-): ModelProviderConfig | undefined {
-  if (!cacheableEndpoint(provider.baseUrl, declared)) {
+  configured?: ModelProviderConfig,
+): (Omit<ModelProviderConfig, "baseUrl"> & { baseUrl?: string }) | undefined {
+  const baseUrl = cacheableEndpoint(provider.baseUrl, declared) ? provider.baseUrl : undefined;
+  if (!baseUrl && provider.baseUrl !== configured?.baseUrl) {
     return undefined;
   }
-  const models = (provider.models ?? []).flatMap((model) => projectModel(model, declared) ?? []);
+  const configuredRoutes = new Map(configured?.models?.map((model) => [model.id, model.baseUrl]));
+  const models = (provider.models ?? []).flatMap(
+    (model) =>
+      projectModel(model, declared, configuredRoutes.get(model.id) ?? configured?.baseUrl) ?? [],
+  );
   if (models.length !== (provider.models?.length ?? 0)) {
     return undefined;
   }
   return {
-    baseUrl: provider.baseUrl,
+    baseUrl,
     name: provider.name,
     icon:
       provider.icon?.source === "builtin"

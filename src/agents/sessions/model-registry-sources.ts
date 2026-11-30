@@ -1,5 +1,8 @@
 import { dirname } from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -7,6 +10,8 @@ import { canAccess } from "../../infra/path-existence.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
+import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
@@ -203,6 +208,7 @@ export function projectProviderRequestConfig(config: {
  */
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
+    baseUrl?: string;
     models?: readonly {
       id: string;
       cost?: unknown;
@@ -212,19 +218,23 @@ export function readGeneratedPluginModelCatalogProviders<
   },
 >(
   params: Parameters<typeof filterGeneratedPluginModelCatalogProviders<T>>[0] &
-    ModelRegistryCatalogAuth & { liveProviderIds?: readonly string[] },
+    ModelRegistryCatalogAuth & {
+      liveProviderIds?: readonly string[];
+      hasAuth: (provider: string) => boolean;
+    },
 ): Record<string, T> {
   const { catalogPluginId: pluginId, pluginMetadataSnapshot } = params;
   if (!pluginId) {
     return {};
   }
-  const providers = filterGeneratedPluginModelCatalogProviders(params);
   const fingerprints = asOptionalRecord(
     asOptionalRecord(params.parsedCatalog)?.listingFingerprints,
   );
-  for (const key of Object.keys(providers)) {
+  const admitted: Record<string, T> = {};
+  for (const [key, row] of Object.entries(params.providers)) {
     const provider = normalizeProviderId(key);
     if (params.liveProviderIds?.includes(provider)) {
+      admitted[key] = row;
       continue;
     }
     const saved = fingerprints?.[provider];
@@ -241,12 +251,31 @@ export function readGeneratedPluginModelCatalogProviders<
           credentials: params.credentials,
         })
     ) {
-      delete providers[key];
+      continue;
+    }
+    // A bound listing may omit its configured URL rather than save a private path or token.
+    const baseUrl =
+      row.baseUrl ??
+      findNormalizedProviderValue(params.config?.models?.providers, provider)?.baseUrl;
+    if (baseUrl) {
+      admitted[key] = row.baseUrl ? row : { ...row, baseUrl };
     }
   }
+  const providers = filterGeneratedPluginModelCatalogProviders({ ...params, providers: admitted });
   const plugin = params.pluginMetadataSnapshot?.manifestRegistry?.plugins.find(
     (candidate) => candidate.id === params.catalogPluginId,
   );
+  if (
+    plugin?.activation?.onStartup === false &&
+    !Object.keys(providers).some(
+      (provider) =>
+        params.hasAuth(provider) ||
+        hasUsableCustomProviderApiKey(params.config, provider) ||
+        resolveManagedSecretRefRuntimeProviderAuth({ cfg: params.config, provider }) !== undefined,
+    )
+  ) {
+    return {};
+  }
   if (!plugin?.modelCatalog?.providers) {
     return providers;
   }

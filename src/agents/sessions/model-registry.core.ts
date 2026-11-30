@@ -509,6 +509,7 @@ export class ModelRegistry {
           ? readGeneratedPluginModelCatalogProviders({
               catalogPluginId: options.catalogPluginId,
               liveProviderIds: options.liveProviderIds,
+              hasAuth: (provider) => this.authStorage.hasAuth(normalizeProviderId(provider)),
               ...this.catalogAuth,
               config: this.config,
               parsedCatalog: parsed,

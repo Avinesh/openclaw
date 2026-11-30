@@ -101,6 +101,7 @@ it.each([
     const calls = path.join(root, "listings.txt");
     const keys = ["fixture-account-a-not-real", "fixture-account-b-not-real"] as const;
     const pluginId = "catalog-siblings";
+    const configuredEndpoint = "https://catalog.invalid/team/api/v1?tenant=opaque-path-token";
     writeFixtureFiles(pluginDir, {
       "openclaw.plugin.json": {
         id: pluginId,
@@ -114,7 +115,7 @@ it.each([
           const account = ${JSON.stringify(keys)}.indexOf(key);
           if (account < 0) throw Error("Unknown fixture credential");
           require("node:fs").appendFileSync(${JSON.stringify(calls)}, id + "\\n");
-          return { provider: { baseUrl: "https://catalog.invalid/v1", api: "openai-completions",
+          return { provider: { baseUrl: ${JSON.stringify(configuredEndpoint)}, api: "openai-completions",
             models: [{ id: "learned-" + account, name: "Account model" }] } };
         } },
       });
@@ -127,7 +128,7 @@ it.each([
           providerIds.map((id) => [
             id,
             {
-              baseUrl: "https://catalog.invalid/v1",
+              baseUrl: configuredEndpoint,
               api: "openai-completions" as const,
               apiKey: {
                 source: "env" as const,
@@ -173,6 +174,11 @@ it.each([
     const same = await start(keys[0]);
     for (const provider of providerIds) {
       expect.soft(rows(same.snapshot.modelCatalog, provider)).toEqual(["authored", "learned-0"]);
+      expect(
+        same.snapshot.modelCatalog.entries.find(
+          (row) => row.provider === provider && row.id === "learned-0",
+        )?.baseUrl,
+      ).toBe(configuredEndpoint);
     }
     same.retire();
     const rotated = await start(keys[1]);
@@ -187,6 +193,7 @@ it.each([
     expect(rows(refreshed, "left")).toEqual(["authored", "learned-1"]);
     const [saved] = await loadPersistedPluginModelCatalogs(agentDir, [pluginId], rotated.env);
     expect(saved!.contents).toContain("learned-1");
+    expect(saved!.contents).not.toContain("opaque-path-token");
     for (const key of keys) {
       expect(saved!.contents).not.toContain(key);
     }

@@ -652,7 +652,7 @@ export async function replacePersistedPluginModelCatalogs(params: {
 /** Removes only cached endpoints known to belong to a just-removed config entry. */
 export async function pruneRemovedProviderPluginModelCatalogs(params: {
   agentDir: string;
-  removedProviderBaseUrls: Readonly<Record<string, string>>;
+  removedProviderBaseUrls: Readonly<Record<string, string | null>>;
 }): Promise<boolean> {
   if (Object.keys(params.removedProviderBaseUrls).length === 0) {
     return false;

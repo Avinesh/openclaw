@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideAgentDatabasePreparation } from "../state/agent-database-admission.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import { capturePluginModelCatalogAuth } from "./plugin-model-catalog-auth.js";
-import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import {
   pruneRemovedProviderPluginModelCatalogs,
   replacePersistedPluginModelCatalogs,
@@ -50,18 +49,8 @@ export async function preparePluginModelCatalogSave(
  * so the next sign-in (another account or an API key) starts from its own listing.
  */
 export async function forgetSignedOutPluginModelCatalogRows(agentDir: string, provider: string) {
-  const providerId = normalizeProviderId(provider);
-  const removedProviderBaseUrls: Record<string, string> = {};
-  for (const { contents } of await loadPersistedPluginModelCatalogs(agentDir)) {
-    // SAFETY: the models.json plan serializes each generated catalog with a providers record.
-    const { providers = {} } = JSON.parse(contents) as {
-      providers?: Record<string, { baseUrl?: unknown }>;
-    };
-    for (const [id, entry] of Object.entries(providers)) {
-      if (normalizeProviderId(id) === providerId && typeof entry.baseUrl === "string") {
-        removedProviderBaseUrls[id] = entry.baseUrl;
-      }
-    }
-  }
-  await pruneRemovedProviderPluginModelCatalogs({ agentDir, removedProviderBaseUrls });
+  await pruneRemovedProviderPluginModelCatalogs({
+    agentDir,
+    removedProviderBaseUrls: { [normalizeProviderId(provider)]: null },
+  });
 }

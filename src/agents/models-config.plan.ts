@@ -3,7 +3,10 @@
  * this module to merge implicit provider discovery, explicit config, and
  * preserved secrets before touching models.json.
  */
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -457,7 +460,10 @@ export async function planOpenClawModelsJson(params: {
     const manifest = context.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
       (plugin) => plugin.id === pluginId,
     );
-    const savedProviders: Record<string, ProviderConfig | Pick<ProviderConfig, "models">> = {};
+    const savedProviders: Record<
+      string,
+      NonNullable<ReturnType<typeof projectPluginModelCatalogProvider>>
+    > = {};
     const listingFingerprints: Record<string, string> = {};
     for (const [id, provider] of Object.entries(discovered)) {
       const inventory = projectPluginModelCatalogProvider(
@@ -465,6 +471,7 @@ export async function planOpenClawModelsJson(params: {
         manifest?.origin === "bundled"
           ? manifest.modelCatalog?.providers?.[id]?.baseUrl
           : undefined,
+        findNormalizedProviderValue(context.discoveryAuthConfig.models?.providers, id),
       );
       // A secret-bearing endpoint can still serve this live acquisition, never a disk seed.
       if (inventory) {

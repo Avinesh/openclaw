@@ -70,10 +70,13 @@ it("admits only this account's saved listing or this discovery's live rows", () 
     }).getAll(),
   ).toEqual([]);
   expect(readCatalog(AuthStorage.inMemory(), facts).getAll()).toEqual([]);
+  const live = { pluginCatalogs: catalogs(undefined, { liveProviderIds: ["fixture"] }) };
+  expect(readCatalog(AuthStorage.inMemory(), live).getAll()).toEqual([]);
   expect(
-    readCatalog(AuthStorage.inMemory(), {
-      pluginCatalogs: catalogs(undefined, { liveProviderIds: ["fixture"] }),
-    }).find("fixture", "retained-model"),
+    readCatalog(
+      AuthStorage.inMemory({ fixture: { type: "api_key", key: "current-runtime-key" } }),
+      live,
+    ).find("fixture", "retained-model"),
   ).toBeDefined();
 });
 
