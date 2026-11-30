@@ -19,6 +19,7 @@ import { preparedModelInventoryKey } from "./prepared-model-runtime.facts.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import type {
   PreparedModelCatalogInventory,
+  PreparedModelCatalogProviderFacts,
   PreparedModelRuntimeOwner,
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
@@ -44,7 +45,7 @@ export function createCatalogInventoryPublisher(
   };
 }
 
-export function preparedProviderCatalogSource(
+function preparedProviderCatalogSource(
   facts: PreparedModelRuntimeAgentFacts,
   generation: PreparedModelRuntimePluginGeneration,
   provider: string,
@@ -84,7 +85,7 @@ export function preparedProviderCatalogSource(
   });
 }
 
-export function preparedProviderCatalogCredentials(
+function preparedProviderCatalogCredentials(
   source: Pick<PreparedModelCatalogAuth, "authStore" | "credentials">,
   provider: string,
   normalize: (provider: string) => string,
@@ -233,7 +234,7 @@ export function recordProviderCoverage(params: {
     providerSources.set(provider, source);
     return source;
   };
-  const completedProviders = new Map(
+  const completedProviders = new Map<string, PreparedModelCatalogProviderFacts>(
     [...searched].map((provider) => {
       const failed = catalog.providerOutcomes?.some(
         (outcome) => normalizeProvider(outcome.provider) === provider && outcome.status !== "ready",
@@ -248,11 +249,16 @@ export function recordProviderCoverage(params: {
             params.providerExpiries.get(provider),
             params.previous?.providers.get(provider),
           ),
-          ...(params.legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
         },
       ] as const;
     }),
   );
+  for (const provider of params.legacyProviders) {
+    const completed = completedProviders.get(provider);
+    if (completed) {
+      completed.legacyAcquired = true;
+    }
+  }
   const passiveProviderSources = new Map<string, string>();
   if (params.retainPassive) {
     for (const entry of catalog.entries) {
@@ -270,11 +276,11 @@ export function listChangedPreparedCatalogProviders(
   facts: PreparedModelRuntimeAgentFacts,
   normalizeProvider: (provider: string) => string,
   providerSources: ReadonlyMap<string, string>,
-  discoveryProviders: readonly string[],
+  credentialProviders: readonly string[],
   unretainedProviders: readonly string[],
   inventory: PreparedModelCatalogInventory | undefined,
   candidates: readonly string[] = [
-    ...discoveryProviders,
+    ...credentialProviders,
     ...unretainedProviders.filter(
       (provider) =>
         !inventory?.providers.has(provider) || inventory.providers.get(provider)?.provisional,

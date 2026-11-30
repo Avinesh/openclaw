@@ -100,11 +100,13 @@ export function createPersistentModelCatalogAccess(
   const project = (...args: Parameters<typeof projectInventory>) =>
     attempt.withRefreshStatus(projectInventory(...args));
   const publishInventory = createCatalogInventoryPublisher(params.inventoryOwner);
-  const discoveryProviders = liveCatalogProviderIds(
+  const credentialProviders = liveCatalogProviderIds(
     params.agentFacts.input.config,
     params.agentFacts.credentials,
-    params.agentFacts.providerIds,
   ).map(normalizeProvider);
+  const discoveryProviders = [
+    ...new Set([...params.agentFacts.providerIds.map(normalizeProvider), ...credentialProviders]),
+  ];
   const {
     retainedInventory,
     providerSources,
@@ -584,7 +586,7 @@ export function createPersistentModelCatalogAccess(
           params.agentFacts,
           normalizeProvider,
           providerSources,
-          discoveryProviders,
+          credentialProviders,
           unretainedProviders,
           published.inventory,
           options.providerIds,
