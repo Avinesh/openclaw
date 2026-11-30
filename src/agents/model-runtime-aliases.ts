@@ -159,6 +159,9 @@ export function resolveCliRuntimeTwinRoute(
     cliRuntimeBindings: readonly { provider: string; runtime: string }[];
   },
 ): CliRuntimeTwinRoute | undefined {
+  if (!scope.cliRuntimeBindings.length) {
+    return undefined;
+  }
   const provider = normalizeProviderId(entry.provider);
   const aliasOf = scope.cliRuntimeBindings.find(
     (binding) => binding.runtime === provider && binding.provider !== provider,

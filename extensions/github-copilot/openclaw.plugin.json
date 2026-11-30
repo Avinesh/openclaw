@@ -311,7 +311,8 @@
     "providers": [
       {
         "id": "github-copilot",
-        "envVars": ["COPILOT_GITHUB_TOKEN"]
+        "envVars": ["COPILOT_GITHUB_TOKEN"],
+        "catalogEnvVars": ["COPILOT_GITHUB_DOMAIN"]
       }
     ]
   },

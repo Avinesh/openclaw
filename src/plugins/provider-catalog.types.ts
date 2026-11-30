@@ -25,6 +25,14 @@ export type ProviderCatalogContext = {
   env: NodeJS.ProcessEnv;
   /** Normalized provider identities selected for this catalog owner; absent means the full catalog. */
   providerIds?: readonly string[];
+  /** Record a provider-selected source token before exchange, when selection uses only
+   * this agent's profiles, configured route and manifest-declared environment. */
+  observeSourceToken?: (selection: {
+    token: string;
+    profileId?: string;
+    /** Routing identity, if the selected OAuth profile carries one. */
+    enterpriseUrl?: string;
+  }) => void;
   resolveProviderApiKey: (providerId?: string) => {
     apiKey: string | undefined;
     discoveryApiKey?: string;

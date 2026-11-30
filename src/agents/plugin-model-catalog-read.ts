@@ -1,7 +1,10 @@
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
-import { readSqliteInspectionBudgetAsync } from "../infra/sqlite-readonly-worker.js";
+import {
+  readSqliteInspectionBudgetAsync,
+  resolveSqliteInspectionBudget,
+} from "../infra/sqlite-readonly-worker.js";
 import { createSqliteWorkerTransferCollector } from "../infra/sqlite-worker-transfer.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -10,10 +13,11 @@ import type {
   PersistedPluginModelCatalog,
   PluginModelCatalogReadInput,
   PluginModelCatalogReadResult,
+  PluginModelCatalogReadTask,
 } from "./plugin-model-catalog-read.types.js";
 
 type CatalogReadPool = ReturnType<
-  typeof createOwnedWorkerTaskPool<PluginModelCatalogReadInput, PluginModelCatalogReadResult>
+  typeof createOwnedWorkerTaskPool<PluginModelCatalogReadTask, PluginModelCatalogReadResult>
 >;
 
 class PluginModelCatalogInputError extends WorkerTaskError {
@@ -47,7 +51,7 @@ function catalogReadPool(): CatalogReadPool {
   const key = source.moduleUrl.href;
   let pool = pools.get(key);
   if (!pool) {
-    pool = createOwnedWorkerTaskPool<PluginModelCatalogReadInput, PluginModelCatalogReadResult>(
+    pool = createOwnedWorkerTaskPool<PluginModelCatalogReadTask, PluginModelCatalogReadResult>(
       {
         workerUrl: source.moduleUrl,
         workerOptions: { workerData: { pluginCatalogRead: true } },
@@ -67,6 +71,17 @@ function catalogReadPool(): CatalogReadPool {
     });
   }
   return pool;
+}
+
+/** Start the required isolate, not a read. Physical admission and the selector stay with the task. */
+export async function preparePluginModelCatalogReadWorker(path: string, signal?: AbortSignal) {
+  const pool = catalogReadPool();
+  const { workers, pendingTasks } = pool.getSnapshot();
+  if (!workers && !pendingTasks) {
+    // Only endpoint code is loaded; apply the inspection floor without statting an unprepared file.
+    const { timeoutMs } = resolveSqliteInspectionBudget("plugin catalog reader startup", path, 0);
+    await pool.run("prepare", { signal, timeoutMs });
+  }
 }
 
 /** Task workers receive owner publications, so admission survives native reader close. */

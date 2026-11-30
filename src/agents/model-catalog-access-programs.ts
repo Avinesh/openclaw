@@ -16,22 +16,7 @@ export function resolveModelCatalogAccessPrograms(params: {
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
   const provider = normalizeProviderId(entry.provider);
-  // Another provider's failed refresh says nothing about this account. A failure without a
-  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
-  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
-    ?.length
-    ? snapshot.refreshFailures
-    : snapshot.refreshFailed
-      ? [{ acquisition: "provider" }]
-      : [];
-  if (
-    !params.isCurrent() ||
-    evaluation.availability !== true ||
-    failures.some(
-      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
-    ) ||
-    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
-  ) {
+  if (evaluation.availability !== true) {
     return undefined;
   }
   const native =
@@ -52,7 +37,7 @@ export function resolveModelCatalogAccessPrograms(params: {
     : snapshot.providerOutcomes;
   const outcome = outcomes?.find(
     (candidate) =>
-      normalizeProviderId(candidate.provider) === normalizeProviderId(entry.provider) &&
+      normalizeProviderId(candidate.provider) === provider &&
       (native ||
         (credential?.source === "profile"
           ? candidate.profileId === credential.profileId
@@ -76,7 +61,18 @@ export function resolveModelCatalogAccessPrograms(params: {
             route,
           }))),
   );
-  return observation ? [...observation.cyber] : undefined;
+  if (!observation || !params.isCurrent()) {
+    return undefined;
+  }
+  // Only a matching advertisement needs a live check. An unscoped failure still
+  // applies to every provider, but another provider's failure does not revoke it.
+  const failures = snapshot.refreshFailures;
+  const failed = failures?.length
+    ? failures.some((f) => !f.provider || normalizeProviderId(f.provider) === provider)
+    : snapshot.refreshFailed;
+  return failed || snapshot.pendingProviders?.some((p) => normalizeProviderId(p) === provider)
+    ? undefined
+    : [...observation.cyber];
 }
 
 /** Only OpenAI's official Responses routes and the Codex runtime send an Access program. */

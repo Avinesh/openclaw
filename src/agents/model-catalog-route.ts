@@ -1,5 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { isCanonicalDottedDecimalIPv4 } from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   createConfiguredProviderModelResolver,
@@ -238,7 +238,7 @@ export const isLocalBaseUrl = (baseUrl: string) => {
   const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$/g, "");
   return (
     host === "localhost" ||
-    (isCanonicalDottedDecimalIPv4(host) && isLoopbackIpAddress(host)) ||
+    (host.startsWith("127.") && isCanonicalDottedDecimalIPv4(host)) ||
     host === "0.0.0.0" ||
     host === "::" ||
     host === "::1" ||

@@ -18,6 +18,7 @@ import {
   prepareCatalogAuthLookup,
 } from "./models-config.providers.secrets.js";
 import { capturedCatalogEntrypointIdentity } from "./plugin-model-catalog-entrypoint.js";
+import { fingerprintProviderSourceTokenSelection } from "./plugin-model-catalog-source-token.js";
 import {
   resolvePluginModelCatalogOwnerPluginId,
   type PluginModelCatalogMetadataSnapshot,
@@ -27,7 +28,8 @@ import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 import type { AuthStorageData } from "./sessions/auth-storage-types.js";
 
 export type PluginModelCatalogCredentialObservation = {
-  method: "apiKey" | "auth";
+  method: "apiKey" | "auth" | "source";
+  enterpriseUrl?: string;
   provider: string;
   auth: { apiKey?: string; discoveryApiKey?: string; profileId?: string; mode?: string };
   /** Generation of the bearer actually handed to the hook after a catalog-owned refresh. */
@@ -87,7 +89,30 @@ export function getPluginModelCatalogBinding(params: {
   }
 
   let auth = observation?.auth;
-  if (!auth) {
+  if (method === "source") {
+    const setup = plugin.setup?.providers?.find((entry) => entry.id === target);
+    if (!setup) {
+      return undefined;
+    }
+    const ambient = params.credentials?.[realm];
+    const fingerprint = fingerprintProviderSourceTokenSelection({
+      provider,
+      realm,
+      config,
+      env,
+      setup,
+      store: authStore,
+      lookup,
+      observation,
+      markers: prepareCatalogAuthLookup(config, env, lookup.metadataSnapshot).markers,
+      hasCurrentAccount: Boolean(ambient),
+      nativeKey: ambient?.type === "api_key" && ambient.nativeAuth ? ambient.key : undefined,
+    });
+    if (!fingerprint) {
+      return undefined;
+    }
+    auth = { discoveryApiKey: fingerprint };
+  } else if (!auth) {
     const prepared = prepareCatalogAuthLookup(config, env, lookup.metadataSnapshot);
     try {
       const resolve = method === "auth" ? createCatalogAuthResolver : createCatalogApiKeyResolver;

@@ -215,6 +215,8 @@ export type PluginManifestSetupProvider = {
   authMethods?: string[];
   /** Environment variables that can satisfy setup without runtime loading. */
   envVars?: string[];
+  /** Additional env inputs to account listing selection; never evidence of authentication. */
+  catalogEnvVars?: string[];
   /**
    * Cheap local evidence that a provider can authenticate without loading
    * runtime code. Evidence checks must not read secrets, shell out, or call

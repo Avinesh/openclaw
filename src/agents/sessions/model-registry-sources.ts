@@ -274,7 +274,7 @@ export function readGeneratedPluginModelCatalogProviders<
     const saved = fingerprints?.[provider];
     const method = typeof saved === "string" && saved.split(":", 1)[0];
     if (
-      (method !== "apiKey" && method !== "auth") ||
+      (method !== "apiKey" && method !== "auth" && method !== "source") ||
       saved !==
         getPluginModelCatalogBinding({
           method,
@@ -302,6 +302,7 @@ export function readGeneratedPluginModelCatalogProviders<
     (candidate) => candidate.id === params.catalogPluginId,
   );
   if (
+    params.liveProviderIds?.length &&
     plugin?.activation?.onStartup === false &&
     !Object.keys(providers).some(
       (provider) =>
@@ -310,7 +311,11 @@ export function readGeneratedPluginModelCatalogProviders<
         resolveManagedSecretRefRuntimeProviderAuth({ cfg: params.config, provider }) !== undefined,
     )
   ) {
-    return {};
+    // Lack of an executable credential suppresses live/static activation, not a saved
+    // listing whose exact account generation already matched (including its OAuth fence).
+    for (const key of params.liveProviderIds ?? []) {
+      delete providers[key];
+    }
   }
   if (!plugin?.modelCatalog?.providers) {
     return providers;

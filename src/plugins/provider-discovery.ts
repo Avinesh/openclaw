@@ -139,6 +139,7 @@ export async function runProviderCatalog(params: {
   env: NodeJS.ProcessEnv;
   resolveProviderApiKey: ProviderCatalogContext["resolveProviderApiKey"];
   resolveProviderAuth: ProviderCatalogContext["resolveProviderAuth"];
+  observeSourceToken?: ProviderCatalogContext["observeSourceToken"];
   reportCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
   isActive?: () => boolean;
 }) {
@@ -154,6 +155,7 @@ export async function runProviderCatalog(params: {
     ...(params.providerIds !== undefined ? { providerIds: params.providerIds } : {}),
     resolveProviderApiKey: params.resolveProviderApiKey,
     resolveProviderAuth: params.resolveProviderAuth,
+    ...(params.observeSourceToken ? { observeSourceToken: params.observeSourceToken } : {}),
   });
   if (params.isActive?.() === false) {
     return undefined;

@@ -157,6 +157,7 @@ export function resolveUsableCustomProviderApiKey(params: {
   env?: NodeJS.ProcessEnv;
   secretSentinels?: boolean;
   authStore?: AuthProfileStore;
+  markers?: PreparedApiKeyMarkers;
 }): {
   apiKey: string;
   source: string;
@@ -205,10 +206,10 @@ export function resolveUsableCustomProviderApiKey(params: {
   if (!customKey) {
     return null;
   }
-  if (!isNonSecretApiKeyMarker(customKey)) {
+  if (!isNonSecretApiKeyMarker(customKey, { prepared: params.markers })) {
     return { apiKey: customKey, source: "models.json" };
   }
-  if (isKnownEnvApiKeyMarker(customKey)) {
+  if (isKnownEnvApiKeyMarker(customKey, params.markers)) {
     const envValue = normalizeOptionalSecretInput((params.env ?? process.env)[customKey]);
     if (!envValue) {
       return null;

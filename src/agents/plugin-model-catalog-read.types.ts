@@ -9,6 +9,9 @@ export type PersistedPluginModelCatalog = {
 
 export type PluginModelCatalogReadResult = { error: string } | undefined;
 
+/** Loading the endpoint requires no database, path, or credentials. */
+export type PluginModelCatalogReadTask = "prepare" | PluginModelCatalogReadInput;
+
 export type PluginModelCatalogReadInput = {
   agentId: string;
   path: string;

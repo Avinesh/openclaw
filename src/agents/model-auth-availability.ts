@@ -65,7 +65,7 @@ import {
 } from "./model-auth-env-vars.js";
 import { resolveProviderEnvAuthEvidence } from "./model-auth-env.js";
 import { isSecretRefHeaderValueMarker } from "./model-auth-markers.js";
-import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
+import { isAuthModeAllowedForRoute, resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
   hasUsableCustomProviderApiKey,
@@ -113,25 +113,6 @@ const OPENAI_CODEX_RESPONSES_API = "openai-chatgpt-responses";
 const EXTERNAL_CLI_REFRESH_PROVIDER_IDS = new Set(
   listExternalCliSyncProviderIds().map(normalizeProviderIdForAuth),
 );
-
-function modeAllowed(
-  provider: string,
-  target: AuthTarget,
-  mode: string | undefined,
-  authFlow?: string,
-): boolean {
-  const policy = resolveProviderModelAuthPolicy({
-    provider,
-    mode,
-    authFlow,
-    api: target.api ?? undefined,
-    baseUrl: typeof target.baseUrl === "string" ? target.baseUrl : undefined,
-  });
-  return (
-    policy.compatible &&
-    (!target.authRequirement || policy.authRequirement === target.authRequirement)
-  );
-}
 
 function normalizeModelIdForProvider(provider: string, modelId: string): string | undefined {
   const trimmed = splitTrailingAuthProfile(modelId).model;
@@ -370,7 +351,7 @@ export function createModelAuthAvailabilityResolver(
     target: AuthTarget,
   ): ModelAuthAvailability => {
     if (
-      !modeAllowed(
+      !isAuthModeAllowedForRoute(
         provider,
         target,
         credential.type,
@@ -410,7 +391,7 @@ export function createModelAuthAvailabilityResolver(
       return false;
     }
     if (isConfiguredAwsSdkAuthProfileForProvider({ cfg: params.cfg, provider, profileId })) {
-      return modeAllowed(provider, target, "aws-sdk");
+      return isAuthModeAllowedForRoute(provider, target, "aws-sdk");
     }
     const storedCredential = store.profiles[profileId];
     if (!storedCredential) {
@@ -451,13 +432,21 @@ export function createModelAuthAvailabilityResolver(
     const candidates = configuredOrder ?? storedOrder ?? Object.keys(store.profiles);
     return candidates.find((profileId) => hasMatchingProfileEvidence(normalized, profileId));
   };
-  const unprofiledEvaluation = (provider: string, target: AuthTarget): AuthSourceEvaluation => {
+  const unprofiledEvaluation = (
+    provider: string,
+    target: AuthTarget,
+    { providerConfig: configured, ref: apiKeyRef }: ReturnType<typeof providerInput>,
+    binding: ReturnType<typeof providerBinding>,
+  ): AuthSourceEvaluation => {
     const withMode = (
       selectedAuthMode: string,
       evidence: ModelAuthAvailabilityEvidence,
-      availability: ModelAuthAvailability = modeAllowed(provider, target, selectedAuthMode),
+      availability: ModelAuthAvailability = isAuthModeAllowedForRoute(
+        provider,
+        target,
+        selectedAuthMode,
+      ),
     ): AuthSourceEvaluation => ({ availability, selectedAuthMode, evidence });
-    const { providerConfig: configured, ref: apiKeyRef } = providerInput(provider);
     const configuredAuth = target.pinnedProfileId ? undefined : configured?.auth;
     if (configuredAuth === "aws-sdk") {
       return withMode("aws-sdk", "aws-sdk");
@@ -470,7 +459,6 @@ export function createModelAuthAvailabilityResolver(
     if (!apiKeyRef && hasMalformedSecretInputSyntax(apiKey)) {
       return { availability: false, evidence: "provider-config" };
     }
-    const binding = target.pinnedProfileId ? { kind: "none" as const } : providerBinding(provider);
     if (binding.kind === "profile") {
       const credential = runtimeCredentials.overlay(binding.profileId, binding.credential);
       const availability =
@@ -514,10 +502,11 @@ export function createModelAuthAvailabilityResolver(
         return withMode(
           configuredBearerMode,
           "environment",
-          modeAllowed(provider, target, configuredBearerMode) && hasSecret(env[apiKey.trim()]),
+          isAuthModeAllowedForRoute(provider, target, configuredBearerMode) &&
+            hasSecret(env[apiKey.trim()]),
         );
       }
-      if (!modeAllowed(provider, target, configuredBearerMode)) {
+      if (!isAuthModeAllowedForRoute(provider, target, configuredBearerMode)) {
         return withMode(configuredBearerMode, binding.evidence, false);
       }
       if (hasUsableCustomProviderApiKey(params.cfg, provider, env, sourceConfig)) {
@@ -534,7 +523,10 @@ export function createModelAuthAvailabilityResolver(
       };
     }
     if (apiKeyRef) {
-      if (!isValidSecretRef(apiKeyRef) || !modeAllowed(provider, target, configuredBearerMode)) {
+      if (
+        !isValidSecretRef(apiKeyRef) ||
+        !isAuthModeAllowedForRoute(provider, target, configuredBearerMode)
+      ) {
         return withMode(configuredBearerMode, "provider-config", false);
       }
       const available = resolveSecretRefReadOnlyAvailability(apiKeyRef, params.cfg, env);
@@ -702,7 +694,8 @@ export function createModelAuthAvailabilityResolver(
     };
   };
   const directPolicy = (provider: string, target: AuthTarget) => {
-    const { providerConfig: configured, ref: apiKeyRef } = providerInput(provider);
+    const input = providerInput(provider);
+    const { providerConfig: configured, ref: apiKeyRef } = input;
     const pinned = Boolean(target.pinnedProfileId);
     const configuredAuth = pinned ? undefined : configured?.auth;
     const binding = pinned ? { kind: "none" as const } : providerBinding(provider);
@@ -721,10 +714,10 @@ export function createModelAuthAvailabilityResolver(
       !required && environmentMode
         ? {
             selectedAuthMode: environmentMode,
-            availability: modeAllowed(provider, target, environmentMode),
+            availability: isAuthModeAllowedForRoute(provider, target, environmentMode),
             evidence: environmentMode === "aws-sdk" ? "aws-sdk" : "environment",
           }
-        : unprofiledEvaluation(provider, target);
+        : unprofiledEvaluation(provider, target, input, binding);
     const direct = buildProviderModelAuthDirectSource({
       mode: evaluation.selectedAuthMode,
       availability: evaluation.availability,
@@ -810,6 +803,7 @@ export function createModelAuthAvailabilityResolver(
   const resolveProviderEvaluation = (
     rawProvider: string,
     ref: ModelAuthAvailabilityRef = {},
+    preparedPolicy?: ReturnType<typeof directPolicy>,
   ): AuthSourceEvaluation => {
     const provider = normalizeProviderIdForAuth(rawProvider);
     if (resolveMergedModelProviderConfig(params.cfg, provider)?.auth === "native-command") {
@@ -833,7 +827,7 @@ export function createModelAuthAvailabilityResolver(
         evidence: "profile",
       };
     }
-    const policy = directPolicy(provider, target);
+    const policy = preparedPolicy ?? directPolicy(provider, target);
     if (!profileLock && policy.binding.kind === "profile-incompatible") {
       return { availability: false, unavailableReason: "auth-failed", evidence: "profile" };
     }
@@ -920,7 +914,7 @@ export function createModelAuthAvailabilityResolver(
       // A prepared target is a complete ref, so the provider-only path skips the model scan.
       return provider === OPENAI_PROVIDER_ID
         ? { availability: undefined, routeResolution: null }
-        : { ...resolveProviderEvaluation(provider, baseTarget), routeResolution: null };
+        : { ...resolveProviderEvaluation(provider, baseTarget, basePolicy), routeResolution: null };
     }
     if (routeResolution.kind === "incompatible") {
       return { availability: false, routeResolution };
@@ -967,7 +961,7 @@ export function createModelAuthAvailabilityResolver(
                 return (
                   (!configuredRequirement || configuredRequirement === route.authRequirement) &&
                   materializationMatchesRoute(fact, route) &&
-                  modeAllowed(
+                  isAuthModeAllowedForRoute(
                     provider,
                     {
                       ...ref,

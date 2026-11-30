@@ -320,6 +320,13 @@ export function runObservedProviderCatalog(
   }
   return runProviderCatalog({
     ...prepared,
+    observeSourceToken: ({ token, profileId, enterpriseUrl }) =>
+      observe({
+        method: "source",
+        provider: prepared.provider.id,
+        auth: { discoveryApiKey: token, profileId },
+        enterpriseUrl,
+      }),
     resolveProviderApiKey: (provider) => {
       const auth = prepared.resolveProviderApiKey(provider);
       observe({

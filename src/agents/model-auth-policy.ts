@@ -17,6 +17,29 @@ export function resolveProviderModelAuthPolicy(
   );
 }
 
+export function isAuthModeAllowedForRoute(
+  provider: string,
+  target: {
+    api?: string | null;
+    baseUrl?: unknown;
+    authRequirement?: ProviderModelAuthPolicy["authRequirement"];
+  },
+  mode: string | undefined,
+  authFlow?: string,
+): boolean {
+  const policy = resolveProviderModelAuthPolicy({
+    provider,
+    mode,
+    authFlow,
+    api: target.api ?? undefined,
+    baseUrl: typeof target.baseUrl === "string" ? target.baseUrl : undefined,
+  });
+  return (
+    policy.compatible &&
+    (!target.authRequirement || policy.authRequirement === target.authRequirement)
+  );
+}
+
 type ModelAuthPolicyParams = {
   provider: string;
   modelApi?: string;

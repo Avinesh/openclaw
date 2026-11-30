@@ -1,5 +1,8 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { ProviderPrepareDynamicModelContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderCatalogContext,
+  ProviderPrepareDynamicModelContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   coerceSecretRef,
   ensureAuthProfileStoreAsync,
@@ -7,7 +10,9 @@ import {
   listProfilesForProvider,
   normalizeOptionalSecretInput,
   resolveAuthProfileOrder,
+  type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
+import { isOAuthRefreshFence } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import {
   resolveConfiguredSecretInputWithFallback,
   resolveRequiredConfiguredSecretRefInputString,
@@ -16,21 +21,41 @@ import { PUBLIC_GITHUB_COPILOT_DOMAIN } from "./domain.js";
 import { PROVIDER_ID } from "./models.js";
 import { formatGithubCopilotApiKey, parseGithubCopilotApiKey } from "./oauth.js";
 
-export async function resolveFirstGithubToken(params: {
+type GithubTokenContext = {
   agentDir?: string;
   config?: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   profileId?: string;
   authProfileMode?: ProviderPrepareDynamicModelContext["authProfileMode"];
-}): Promise<{
+  observeSourceToken?: ProviderCatalogContext["observeSourceToken"];
+};
+
+export async function resolveFirstGithubToken(params: GithubTokenContext) {
+  const store = await ensureAuthProfileStoreAsync(params.agentDir, { allowKeychainPrompt: false });
+  const selected = await selectGithubToken(params, store);
+  if (selected.githubToken) {
+    const profile = selected.profileId ? store.profiles[selected.profileId] : undefined;
+    params.observeSourceToken?.({
+      token: selected.githubToken,
+      profileId: selected.profileId,
+      enterpriseUrl: profile?.type === "oauth" ? profile.enterpriseUrl : undefined,
+    });
+  }
+  return selected;
+}
+
+async function selectGithubToken(
+  params: GithubTokenContext,
+  authStore: AuthProfileStore,
+): Promise<{
   githubToken: string;
   githubDomain?: string;
   profileId?: string;
 }> {
-  const authStore = await ensureAuthProfileStoreAsync(params.agentDir, {
-    allowKeychainPrompt: false,
+  const profileIds = listProfilesForProvider(authStore, PROVIDER_ID).filter((id) => {
+    const candidate = authStore.profiles[id];
+    return candidate?.type !== "oauth" || !isOAuthRefreshFence(candidate);
   });
-  const profileIds = listProfilesForProvider(authStore, PROVIDER_ID);
   const hasProfile = profileIds.length > 0;
   const requestedProfileId = params.profileId?.trim();
   const githubToken = normalizeOptionalSecretInput(params.env.COPILOT_GITHUB_TOKEN) ?? "";

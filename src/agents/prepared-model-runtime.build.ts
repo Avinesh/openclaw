@@ -15,12 +15,15 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { inlineCredentialProviderIds } from "./agent-auth-credentials.js";
 import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
 import { collectConfiguredAgentHarnessRuntimes } from "./harness-runtimes.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
+import { preparePluginModelCatalogReadWorker } from "./plugin-model-catalog-read.js";
+import { resolvePluginModelCatalogOwnerPluginId } from "./plugin-model-catalog.js";
 import {
   createPersistentModelCatalogAccess,
   MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS,
@@ -289,11 +292,34 @@ async function buildSnapshotBatch(
           if (!readAgentDatabaseAdmissionRefusal(agentId, { env })) {
             // Admission belongs to this build, not the individual catalog generation.
             // Auth changes can retire that generation while this publication drains them.
-            await prepareOpenClawAgentDatabaseExecution(
-              { agentId, path: resolveAuthProfileDatabasePath(input.agentDir), env },
-              () => assertBuildCurrent(input),
-              signal,
-            );
+            const path = resolveAuthProfileDatabasePath(input.agentDir);
+            const metadata = pluginMetadataSnapshot ?? pluginGeneration?.pluginMetadataSnapshot;
+            // A configured credential with a known catalog owner already guarantees a saved-row
+            // read. Load its endpoint alongside storage, but capture auth and read the full set of
+            // selectors only after preparation. Credential-only owners stay demand-driven.
+            const needsReader =
+              catalogMode === "static" &&
+              metadata &&
+              input.config.models?.mode !== "replace" &&
+              inlineCredentialProviderIds(input.config).some((providerId) =>
+                resolvePluginModelCatalogOwnerPluginId({
+                  providerId,
+                  pluginMetadataSnapshot: metadata,
+                }),
+              );
+            const preparation = await Promise.allSettled([
+              prepareOpenClawAgentDatabaseExecution(
+                { agentId, path, env },
+                () => assertBuildCurrent(input),
+                signal,
+              ),
+              needsReader ? preparePluginModelCatalogReadWorker(path, signal) : undefined,
+            ]);
+            // An endpoint cancellation must not mask a genuine storage failure during replacement.
+            const failure = preparation.find((result) => result.status === "rejected");
+            if (failure) {
+              throw failure.reason;
+            }
             assertBuildCurrent(input);
           }
         }

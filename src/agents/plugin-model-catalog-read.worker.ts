@@ -15,8 +15,8 @@ import type {
   WorkerOperations,
 } from "../state/worker-operation-registry.js";
 import type {
-  PluginModelCatalogReadInput,
   PluginModelCatalogReadResult,
+  PluginModelCatalogReadTask,
 } from "./plugin-model-catalog-read.types.js";
 import { stripPluginModelCatalogCredentials } from "./plugin-model-catalog-repair.js";
 import {
@@ -30,9 +30,12 @@ let startHostedWorker: HostedWorkerStart | undefined;
 if (parentPort && (workerData?.pluginCatalogRead === true || isSharedWorkerHostIsolate())) {
   startHostedWorker = serveOwnedWorkerTasks<
     PluginModelCatalogReadResult,
-    PluginModelCatalogReadInput
+    PluginModelCatalogReadTask
   >(
     async (input, channel) => {
+      if (input === "prepare") {
+        return undefined;
+      }
       if (!channel) {
         throw new Error("Plugin catalog read requires a result channel");
       }

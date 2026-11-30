@@ -43,7 +43,6 @@ function resolveModelCatalogServiceTiers(params: {
   const route = evaluation.selectedRoute;
   const credential = evaluation.selectedCredential;
   if (
-    !params.isCurrent() ||
     evaluation.availability !== true ||
     !credential ||
     credential.source === "harness" ||
@@ -53,13 +52,7 @@ function resolveModelCatalogServiceTiers(params: {
     return undefined;
   }
   const readAccountTiers = () => {
-    if (
-      route.requestTransportOverrides === "present" ||
-      snapshot.refreshFailed ||
-      snapshot.pendingProviders?.some(
-        (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
-      )
-    ) {
+    if (route.requestTransportOverrides === "present") {
       return undefined;
     }
     const outcome = snapshot.providerOutcomes?.find(
@@ -82,7 +75,13 @@ function resolveModelCatalogServiceTiers(params: {
           route,
         }),
     );
-    return observation ? [...observation.serviceTiers] : undefined;
+    return observation &&
+      !snapshot.refreshFailed &&
+      !snapshot.pendingProviders?.some(
+        (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
+      )
+      ? [...observation.serviceTiers]
+      : undefined;
   };
   // API-key Responses accept every tier unless the key's account catalog says otherwise.
   if (
@@ -93,9 +92,12 @@ function resolveModelCatalogServiceTiers(params: {
     route.api === "openai-responses" &&
     supportsOpenAIResponsesFastMode({ provider: "openai", ...route })
   ) {
-    return readAccountTiers() ?? [...(params.modelServiceTiers ?? ["priority", "ultrafast"])];
+    return params.isCurrent()
+      ? (readAccountTiers() ?? [...(params.modelServiceTiers ?? ["priority", "ultrafast"])])
+      : undefined;
   }
-  return credential.source === "profile" ? readAccountTiers() : undefined;
+  const tiers = credential.source === "profile" ? readAccountTiers() : undefined;
+  return tiers && params.isCurrent() ? tiers : undefined;
 }
 
 /** Harness policy can remove tiers from account/route evidence, never grant new ones. */
