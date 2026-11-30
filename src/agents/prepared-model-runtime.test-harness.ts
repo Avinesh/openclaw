@@ -7,7 +7,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
+import {
+  liveCatalogProviderIds,
+  resolveUsableAgentCredentialModes,
+} from "./agent-auth-credentials.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   getPreparedModelFullCatalogAuth,
@@ -152,10 +155,13 @@ vi.mock("./prepared-model-catalog-worker.js", async (importOriginal) => ({
         );
         return {
           modelCatalog: catalog,
-          searchedProviderIds: providerIds ?? [
-            ...factoryArgs[0].agentFacts.providerIds,
-            ...Object.keys(factoryArgs[0].agentFacts.credentials),
-          ],
+          searchedProviderIds:
+            providerIds ??
+            liveCatalogProviderIds(
+              factoryArgs[0].agentFacts.input.config,
+              factoryArgs[0].agentFacts.credentials,
+              factoryArgs[0].agentFacts.providerIds,
+            ),
           runtimeModels: new Map(),
           providerExpiries: new Map(),
           configuredRuntimeModels: factoryArgs[0].agentFacts.configuredRuntimeModels,

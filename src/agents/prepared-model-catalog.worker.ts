@@ -40,7 +40,7 @@ import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { captureAuthProfileCredentialCommits } from "../state/user-model-account-authority.js";
 import { withTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import {
-  credentialedModelProviderIds,
+  liveCatalogProviderIds,
   resolveAgentCredentialMapFromStore,
   resolveUsableAgentCredentialModes,
 } from "./agent-auth-credentials.js";
@@ -324,7 +324,7 @@ async function runCatalogRequest(
       credentials,
       providerIds: request.providerIds
         ? [...new Set(request.providerIds)].toSorted((a, b) => a.localeCompare(b))
-        : credentialedModelProviderIds(config, credentials, value.providerIds),
+        : liveCatalogProviderIds(config, credentials, value.providerIds),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({

@@ -31,17 +31,25 @@ type ResolveAgentCredentialMapOptions = {
 
 const AGENT_SECRET_REF_CONFIGURED_MARKER = "openclaw-secret-ref-configured";
 
-export function credentialedModelProviderIds(
+export function inlineCredentialProviderIds(config: OpenClawConfig) {
+  return Object.entries(config.models?.providers ?? {}).flatMap(([id, provider]) =>
+    hasConfiguredSecretInput(provider.apiKey) ? [normalizeProviderId(id)] : [],
+  );
+}
+
+export function liveCatalogProviderIds(
   config: OpenClawConfig,
   credentials: Readonly<AuthStorageData>,
   selected: readonly string[] = [],
 ) {
   const ids = [
     ...selected,
-    ...Object.keys(credentials),
-    ...Object.entries(config.models?.providers ?? {}).flatMap(([id, provider]) =>
-      hasConfiguredSecretInput(provider.apiKey) ? [normalizeProviderId(id)] : [],
+    ...Object.entries(credentials).flatMap(([id, credential]) =>
+      credential.type === "api_key" && credential.key === AGENT_SECRET_REF_CONFIGURED_MARKER
+        ? []
+        : [id],
     ),
+    ...(config.models?.mode === "replace" ? [] : inlineCredentialProviderIds(config)),
   ];
   return [...new Set(ids.map(normalizeProviderId).filter(Boolean))].toSorted((a, b) =>
     a.localeCompare(b),

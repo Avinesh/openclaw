@@ -270,10 +270,11 @@ export function listChangedPreparedCatalogProviders(
   facts: PreparedModelRuntimeAgentFacts,
   normalizeProvider: (provider: string) => string,
   providerSources: ReadonlyMap<string, string>,
+  discoveryProviders: readonly string[],
   unretainedProviders: readonly string[],
   inventory: PreparedModelCatalogInventory | undefined,
   candidates: readonly string[] = [
-    ...Object.keys(facts.credentials),
+    ...discoveryProviders,
     ...unretainedProviders.filter(
       (provider) =>
         !inventory?.providers.has(provider) || inventory.providers.get(provider)?.provisional,

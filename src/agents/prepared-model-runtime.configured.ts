@@ -20,7 +20,7 @@ import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { credentialedModelProviderIds } from "./agent-auth-credentials.js";
+import { inlineCredentialProviderIds } from "./agent-auth-credentials.js";
 import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
 import {
   listAgentIds,
@@ -102,7 +102,10 @@ export function collectPreparedModelRuntimeProviderIds(
     }
   };
   if (includeCredentialProviders) {
-    for (const providerId of credentialedModelProviderIds(config, credentials)) {
+    for (const providerId of [
+      ...Object.keys(credentials),
+      ...inlineCredentialProviderIds(config),
+    ]) {
       addProviderId(providerId);
     }
   }

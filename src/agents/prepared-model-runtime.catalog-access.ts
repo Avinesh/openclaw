@@ -1,5 +1,6 @@
 import pLimit from "p-limit";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import { liveCatalogProviderIds } from "./agent-auth-credentials.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -99,6 +100,11 @@ export function createPersistentModelCatalogAccess(
   const project = (...args: Parameters<typeof projectInventory>) =>
     attempt.withRefreshStatus(projectInventory(...args));
   const publishInventory = createCatalogInventoryPublisher(params.inventoryOwner);
+  const discoveryProviders = liveCatalogProviderIds(
+    params.agentFacts.input.config,
+    params.agentFacts.credentials,
+    params.agentFacts.providerIds,
+  ).map(normalizeProvider);
   const {
     retainedInventory,
     providerSources,
@@ -106,7 +112,7 @@ export function createPersistentModelCatalogAccess(
     inventoryKey,
     nativeSource,
     pluginFingerprint,
-  } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  } = prepareRetainedProviderCatalog(params, normalizeProvider, discoveryProviders, seedInventory);
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
     { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },
@@ -164,7 +170,7 @@ export function createPersistentModelCatalogAccess(
     catalog.authoritative = acquiredNative && !catalog.refreshFailed && catalog.authoritative;
     if (
       acquiredNative &&
-      eligibleProviders.every((provider) => nextInventory.providers.has(provider))
+      discoveryProviders.every((provider) => nextInventory.providers.has(provider))
     ) {
       markPreparedModelCatalogFull(catalog);
     }
@@ -241,7 +247,7 @@ export function createPersistentModelCatalogAccess(
       : undefined;
     return limitFullModelCatalogBuild(async () => {
       assertCurrent();
-      const providers = providerIds ?? eligibleProviders;
+      const providers = providerIds ?? discoveryProviders;
       const {
         modelCatalog: workerCatalog,
         searchedProviderIds,
@@ -560,24 +566,25 @@ export function createPersistentModelCatalogAccess(
     assertCurrent();
     // Expiry renews in the background: no pending check, and fresh sibling feeds stay valid.
     const refreshResponses = options.refresh === true && trigger === "request";
+    const requestedProviders = options.providerIds
+      ? [...new Set(options.providerIds.map(normalizeProvider))]
+      : discoveryProviders;
     if (
       !options.refresh &&
       !options.changedOnly &&
       published.catalog &&
       (options.providerIds || published.inventory?.fullProviderDiscovery) &&
-      eligibleProviders.every((provider) => published.inventory?.providers.has(provider))
+      requestedProviders.every((provider) => published.inventory?.providers.has(provider))
     ) {
       refreshExpiredModelCatalog();
       return await acquireNativeCatalog();
     }
-    const requestedProviders = [
-      ...new Set((options.providerIds ?? eligibleProviders).map(normalizeProvider)),
-    ];
     const providers = options.changedOnly
       ? listChangedPreparedCatalogProviders(
           params.agentFacts,
           normalizeProvider,
           providerSources,
+          discoveryProviders,
           unretainedProviders,
           published.inventory,
           options.providerIds,
