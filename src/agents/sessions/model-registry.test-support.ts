@@ -1,13 +1,44 @@
-/** Shared model registry fixtures with joined agent-database cleanup. */
+/** Fixtures for authored models.json, live discovery and account-bound SQLite catalogs. */
 import { writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { PluginManifestRecord } from "../../plugins/manifest-registry.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
-import { replacePersistedPluginModelCatalogs } from "../plugin-model-catalog.js";
+import {
+  createApiKeyCredential,
+  createAuthProfileStoreFixture,
+} from "../auth-profiles/credential-fixtures.test-support.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js";
+import {
+  encodePluginModelCatalogRelativePath,
+  PLUGIN_MODEL_CATALOG_GENERATED_BY,
+  replacePersistedPluginModelCatalogs,
+  type PersistedPluginModelCatalog,
+} from "../plugin-model-catalog.js";
+import type { ApiKeyCredential } from "./auth-storage.js";
 
-export function installModelRegistryTestFixtures() {
+type Providers = Record<string, unknown>;
+export const providerConfig = (
+  models: readonly unknown[],
+  config: Record<string, unknown> = {},
+) => ({
+  baseUrl: "https://models.example/v1",
+  api: "openai-completions",
+  models,
+  ...config,
+});
+
+export function writeModelsFile(agentDir: string, providers: Providers = {}) {
+  const file = join(agentDir, "models.json");
+  writeFileSync(file, JSON.stringify({ providers }), "utf8");
+  return file;
+}
+
+export function useModelsFileFixture() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
       for (const dir of tempDirs.dirs) {
@@ -16,72 +47,71 @@ export function installModelRegistryTestFixtures() {
       cleanup();
     }),
   );
-  function writeModelsJson(contents: unknown): string {
-    const dir = tempDirs.make("openclaw-model-registry-");
-    const file = join(dir, "models.json");
-    writeFileSync(file, JSON.stringify(contents, null, 2), "utf-8");
-    return file;
-  }
-
-  function writeModelsJsonWithPluginCatalog(params: {
-    root: unknown;
-    pluginRelativePath: string;
-    pluginCatalog: unknown;
-  }): Promise<string> {
-    return writeModelsJsonWithPluginCatalogs({
-      root: params.root,
-      pluginCatalogs: [
-        {
-          pluginRelativePath: params.pluginRelativePath,
-          pluginCatalog: params.pluginCatalog,
-        },
-      ],
-    });
-  }
-
-  async function writeModelsJsonWithPluginCatalogs(params: {
-    root: unknown;
-    pluginCatalogs: Array<{
-      pluginRelativePath: string;
-      pluginCatalog: unknown;
-    }>;
-  }): Promise<string> {
-    const file = writeModelsJson(params.root);
-    const dir = dirname(file);
-    await replacePersistedPluginModelCatalogs({
-      agentDir: dir,
-      pluginCatalogWrites: Object.fromEntries(
-        params.pluginCatalogs.map((pluginCatalog) => [
-          pluginCatalog.pluginRelativePath,
-          JSON.stringify(pluginCatalog.pluginCatalog, null, 2),
-        ]),
-      ),
-    });
-    return file;
-  }
-
-  return { writeModelsJson, writeModelsJsonWithPluginCatalog, writeModelsJsonWithPluginCatalogs };
+  return (providers?: Providers) =>
+    writeModelsFile(tempDirs.make("openclaw-model-registry-"), providers);
 }
 
-export function pluginOwnerSnapshot(providerId: string, pluginId: string, enabled = true) {
-  return pluginOwnerSnapshotEntries([{ providerId, pluginId, enabled }]);
-}
-
-export function pluginOwnerSnapshotEntries(
-  entries: Array<{ providerId: string; pluginId: string; enabled?: boolean }>,
+export function pluginOwnerSnapshot(
+  provider: string,
+  pluginId = provider,
+  manifest: Pick<PluginManifestRecord, "activation" | "providerEndpoints" | "modelCatalog"> = {},
 ) {
-  // The registry only trusts generated provider catalogs that are still owned by
-  // an enabled plugin in the current metadata snapshot.
-  const snapshot = createPluginMetadataSnapshotFixture({
-    plugins: entries.map(({ pluginId, providerId }) => ({ id: pluginId, providers: [providerId] })),
+  return createPluginMetadataSnapshotFixture({
+    plugins: [{ id: pluginId, providers: [provider], ...manifest }],
   });
+}
+
+export function catalogAuth(key: string, ...providers: string[]) {
+  const credentials: Record<string, ApiKeyCredential> = {};
+  const profiles: AuthProfileStore["profiles"] = {};
+  for (const provider of providers) {
+    credentials[provider] = { type: "api_key", key };
+    profiles[provider + ":default"] = createApiKeyCredential(provider, key);
+  }
+  return { credentials, authStore: createAuthProfileStoreFixture(profiles) };
+}
+
+export const generatedCatalog = (
+  providers: Providers,
+  listingFingerprints?: Record<string, string>,
+) => ({
+  generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+  providers,
+  listingFingerprints,
+});
+
+export function capturedCatalog(
+  pluginId: string,
+  providers: Providers,
+  liveProviderIds?: string[],
+) {
+  return { pluginId, contents: JSON.stringify(generatedCatalog(providers)), liveProviderIds };
+}
+
+export function boundCatalog(
+  provider: string,
+  pluginId: string,
+  entry: unknown,
+  facts: Omit<Parameters<typeof getPluginModelCatalogBinding>[0], "provider" | "pluginId">,
+) {
+  const binding = expectDefined(
+    getPluginModelCatalogBinding({ provider, pluginId, ...facts }),
+    "bound fixture listing",
+  );
   return {
-    ...snapshot,
-    index: {
-      ...snapshot.index,
-      plugins: snapshot.index.plugins.map((plugin, index) =>
-        Object.assign({}, plugin, { enabled: entries[index]!.enabled ?? true }),
-      ),
-    },
+    pluginId,
+    contents: JSON.stringify(generatedCatalog({ [provider]: entry }, { [provider]: binding })),
   };
+}
+
+export function persistCatalogs(agentDir: string, ...catalogs: PersistedPluginModelCatalog[]) {
+  return replacePersistedPluginModelCatalogs({
+    agentDir,
+    pluginCatalogWrites: Object.fromEntries(
+      catalogs.map(({ pluginId, contents }) => [
+        encodePluginModelCatalogRelativePath(pluginId),
+        contents,
+      ]),
+    ),
+  });
 }

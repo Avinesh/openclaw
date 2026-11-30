@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
-import { pluginOwnerSnapshot } from "./model-registry.test-support.js";
+import {
+  pluginOwnerSnapshot,
+  capturedCatalog,
+  providerConfig,
+} from "./model-registry.test-support.js";
 
 function registryFor(
   source: string,
@@ -10,23 +13,12 @@ function registryFor(
   models: readonly unknown[],
   fields: Record<string, unknown> = {},
 ) {
-  const contents = JSON.stringify({
-    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-    providers: {
-      [provider]: {
-        api: "openai-completions",
-        baseUrl: "https://models.example/v1",
-        models,
-        ...fields,
-      },
-    },
-  });
+  const catalog = capturedCatalog("fixture", { [provider]: providerConfig(models, fields) }, [
+    provider,
+  ]);
   return ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "/synthetic/models.json", {
-    modelsJsonContents: source === "authored" ? contents : '{"providers":{}}',
-    pluginCatalogs:
-      source === "generated"
-        ? [{ pluginId: "fixture", contents, liveProviderIds: [provider] }]
-        : [],
+    modelsJsonContents: source === "authored" ? catalog.contents : '{"providers":{}}',
+    pluginCatalogs: source === "generated" ? [catalog] : [],
     pluginMetadataSnapshot: pluginOwnerSnapshot(provider, "fixture"),
   });
 }

@@ -30,6 +30,13 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import {
+  catalogWrites,
+  generatedCatalog,
+  providerCatalog as catalogContents,
+  readCatalogCacheRow,
+  updateCatalogCacheRow,
+} from "./models-config-state.test-support.js";
 import { removePersistedPluginModelCatalogCredentials } from "./plugin-model-catalog-credentials.js";
 import * as pluginModelCatalogExecution from "./plugin-model-catalog-execution.js";
 import { mergePluginModelCatalogListings } from "./plugin-model-catalog-listings.js";
@@ -38,7 +45,6 @@ import {
   encodePluginModelCatalogRelativePath,
   loadPersistedPluginModelCatalogsReadOnly,
   migrateLegacyPluginModelCatalogs,
-  PLUGIN_MODEL_CATALOG_GENERATED_BY,
   repairPersistedPluginModelCatalogs,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
@@ -48,12 +54,7 @@ const tempDirs: string[] = [];
 function replaceCatalogs(catalogs: Record<string, string>) {
   return replacePersistedPluginModelCatalogs({
     agentDir,
-    pluginCatalogWrites: Object.fromEntries(
-      Object.entries(catalogs).map(([id, contents]) => [
-        encodePluginModelCatalogRelativePath(id),
-        contents,
-      ]),
-    ),
+    pluginCatalogWrites: catalogWrites(catalogs),
   });
 }
 
@@ -92,30 +93,6 @@ beforeEach(() => {
   tempDirs.push(agentDir);
 });
 
-function catalogContents(provider: string, apiKey?: string, malformed = false): string {
-  return JSON.stringify({
-    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-    providers: {
-      [provider]: {
-        baseUrl: `https://${provider}.example/v1`,
-        ...(malformed ? {} : { api: "openai-completions" }),
-        ...(apiKey ? { apiKey } : {}),
-        models: malformed
-          ? [{ id: "missing-api" }]
-          : [{ id: `${provider}-model`, name: `${provider} model` }],
-      },
-    },
-  });
-}
-
-function updateCatalog(database: DatabaseSync, contents: string, pluginId = "zai", at?: number) {
-  database
-    .prepare(
-      `UPDATE cache_entries SET value_json = ?${at === undefined ? "" : ", updated_at = ?"} WHERE scope = ? AND key = ?`,
-    )
-    .run(contents, ...(at === undefined ? [] : [at]), "plugin-model-catalog-v1", pluginId);
-}
-
 async function withPermissions(
   pathname: string,
   mode: number,
@@ -128,20 +105,6 @@ async function withPermissions(
   } finally {
     chmodSync(pathname, restore);
   }
-}
-
-function readCatalogCacheRow(pluginId: string) {
-  return withDatabase((database) => {
-    const row = database
-      .prepare("SELECT value_json, updated_at FROM cache_entries WHERE scope = ? AND key = ?")
-      .get("plugin-model-catalog-v1", pluginId) as
-      | { value_json: string; updated_at: number }
-      | undefined;
-    if (!row) {
-      throw new Error(`Missing generated catalog cache row for ${pluginId}`);
-    }
-    return row;
-  }, true);
 }
 
 afterEach(async () => {
@@ -250,29 +213,22 @@ describe("SQLite-backed plugin model catalogs", () => {
   });
 
   it("skips catalog mutation for unrelated credentials and observes a later matching publication", async () => {
-    const relativePath = encodePluginModelCatalogRelativePath("zai");
     const unrelated = catalogContents("zai", "unrelated-provider-test-key");
     const removedKey = "removed-provider-test-key";
-    await replacePersistedPluginModelCatalogs({
-      agentDir,
-      pluginCatalogWrites: { [relativePath]: unrelated },
-    });
+    await replaceCatalogs({ zai: unrelated });
     const candidate = {
       agentId: resolveAuthProfileDatabaseOwnerId(agentDir),
       databasePath: resolveAuthProfileDatabasePath(agentDir),
     };
     const removal = { candidates: [candidate], credentials: new Set([removedKey]) };
-    const before = readCatalogCacheRow("zai");
+    const before = readCatalogCacheRow(agentDir, "zai");
     using worker = vi.spyOn(pluginModelCatalogExecution, "withPluginModelCatalogWorker");
 
     await removePersistedPluginModelCatalogCredentials(removal);
     expect(worker.mock.calls.length).toBe(0);
-    expect(readCatalogCacheRow("zai")).toEqual(before);
+    expect(readCatalogCacheRow(agentDir, "zai")).toEqual(before);
 
-    await replacePersistedPluginModelCatalogs({
-      agentDir,
-      pluginCatalogWrites: { [relativePath]: catalogContents("zai", removedKey) },
-    });
+    await replaceCatalogs({ zai: catalogContents("zai", removedKey) });
     worker.mockClear();
     await removePersistedPluginModelCatalogCredentials(removal);
     expect(worker.mock.calls.length).toBe(1);
@@ -332,24 +288,17 @@ describe("SQLite-backed plugin model catalogs", () => {
   });
 
   it("removes generated model rows whose API semantics cannot be derived", async () => {
-    const relativePath = encodePluginModelCatalogRelativePath("nvidia");
-    await replacePersistedPluginModelCatalogs({
-      agentDir,
-      pluginCatalogWrites: {
-        [relativePath]: JSON.stringify({
-          generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-          providers: {
-            nvidia: {
-              baseUrl: "https://integrate.api.nvidia.com/v1",
-              apiKey: "NVIDIA_API_KEY",
-              models: [
-                { id: "meta-llama/llama-3.3-70b-instruct" },
-                { id: "model-owned-api", api: "openai-completions" },
-              ],
-            },
-          },
-        }),
-      },
+    await replaceCatalogs({
+      nvidia: generatedCatalog({
+        nvidia: {
+          baseUrl: "https://integrate.api.nvidia.com/v1",
+          apiKey: "NVIDIA_API_KEY",
+          models: [
+            { id: "meta-llama/llama-3.3-70b-instruct" },
+            { id: "model-owned-api", api: "openai-completions" },
+          ],
+        },
+      }),
     });
 
     const persisted = loadPersistedPluginModelCatalogsReadOnly(agentDir);
@@ -367,9 +316,8 @@ describe("SQLite-backed plugin model catalogs", () => {
   });
 
   it("replaces a legacy catalog only after its last header credential is recoverable", () => {
-    const previous = JSON.stringify({
-      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-      providers: { ollama: { headers: { Authorization: "Bearer fixture-only" }, models: [] } },
+    const previous = generatedCatalog({
+      ollama: { headers: { Authorization: "Bearer fixture-only" }, models: [] },
     });
     const next = catalogContents("ollama");
     expect(mergePluginModelCatalogListings(previous, next, new Set())).toBe(previous);
@@ -379,64 +327,41 @@ describe("SQLite-backed plugin model catalogs", () => {
   it("leaves malformed persisted catalogs and valid sibling timestamps unchanged", async () => {
     const validNvidia = catalogContents("nvidia", "NVIDIA_API_KEY");
     const validZai = catalogContents("zai", "ZAI_API_KEY");
-    await replacePersistedPluginModelCatalogs({
-      agentDir,
-      pluginCatalogWrites: {
-        [encodePluginModelCatalogRelativePath("nvidia")]: validNvidia,
-        [encodePluginModelCatalogRelativePath("zai")]: validZai,
+    await replaceCatalogs({ nvidia: validNvidia, zai: validZai });
+    const malformedNvidia = generatedCatalog({
+      nvidia: {
+        baseUrl: "https://integrate.api.nvidia.com/v1",
+        apiKey: "NVIDIA_API_KEY",
+        models: [{ id: "meta-llama/llama-3.3-70b-instruct" }],
       },
     });
-    const malformedNvidia = JSON.stringify({
-      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-      providers: {
-        nvidia: {
-          baseUrl: "https://integrate.api.nvidia.com/v1",
-          apiKey: "NVIDIA_API_KEY",
-          models: [{ id: "meta-llama/llama-3.3-70b-instruct" }],
-        },
-      },
-    });
-    const database = new DatabaseSync(join(agentDir, "openclaw-agent.sqlite"));
-    try {
-      database
-        .prepare(
-          "UPDATE cache_entries SET value_json = ?, updated_at = 42 WHERE scope = ? AND key = ?",
-        )
-        .run(malformedNvidia, "plugin-model-catalog-v1", "nvidia");
-    } finally {
-      database.close();
-    }
+    updateCatalogCacheRow(agentDir, "nvidia", malformedNvidia, 42);
 
-    const before = readCatalogCacheRow("nvidia");
-    const sibling = readCatalogCacheRow("zai");
+    const before = readCatalogCacheRow(agentDir, "nvidia");
+    const sibling = readCatalogCacheRow(agentDir, "zai");
     for (let read = 0; read < 2; read += 1) {
-      expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual([
-        { pluginId: "nvidia", contents: malformedNvidia },
-        { pluginId: "zai", contents: validZai },
-      ]);
-      expect(readCatalogCacheRow("nvidia")).toEqual(before);
-      expect(readCatalogCacheRow("zai")).toEqual(sibling);
+      expectCatalogs({ nvidia: malformedNvidia, zai: validZai });
+      expect(readCatalogCacheRow(agentDir, "nvidia")).toEqual(before);
+      expect(readCatalogCacheRow(agentDir, "zai")).toEqual(sibling);
     }
   });
 
   it("does not overwrite a provider refresh when repair uses an older catalog snapshot", async () => {
     await replaceCatalogs({ nvidia: catalogContents("nvidia", "old-provider-test-key") });
-    withDatabase((database) => {
-      updateCatalog(
-        database,
-        catalogContents("nvidia", "old-provider-test-key", true),
-        "nvidia",
-        42,
-      );
-    });
+    updateCatalogCacheRow(
+      agentDir,
+      "nvidia",
+      catalogContents("nvidia", "old-provider-test-key", true),
+      42,
+    );
     const oldSnapshot = loadPersistedPluginModelCatalogsReadOnly(agentDir);
     const refreshed = catalogContents("nvidia", "refreshed-provider-test-key");
     await replaceCatalogs({ nvidia: refreshed });
-    const refreshedRow = readCatalogCacheRow("nvidia");
+    const refreshedRow = readCatalogCacheRow(agentDir, "nvidia");
 
     expect(repairPersistedPluginModelCatalogs({ agentDir, catalogs: oldSnapshot })).toEqual([]);
     expectCatalogs({ nvidia: refreshed });
-    expect(readCatalogCacheRow("nvidia")).toEqual(refreshedRow);
+    expect(readCatalogCacheRow(agentDir, "nvidia")).toEqual(refreshedRow);
   });
 
   it("does not create an agent database for a read-only cache miss", () => {
@@ -519,10 +444,7 @@ describe("SQLite-backed plugin model catalogs", () => {
     const anthropicPath = writeLegacy(anthropic, "anthropic");
 
     migrateLegacyPluginModelCatalogs({ agentDir });
-    expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual([
-      { pluginId: "anthropic", contents: anthropic },
-      { pluginId: "zai", contents: zai },
-    ]);
+    expectCatalogs({ anthropic, zai });
     expect(existsSync(zaiPath)).toBe(false);
     expect(existsSync(anthropicPath)).toBe(false);
   });
@@ -580,12 +502,8 @@ describe("SQLite-backed plugin model catalogs", () => {
     }
     const contents = catalogContents("zai", "released-provider-test-key");
     const pluginDir = join(agentDir, "plugins", "zai");
-    const sourcePath = join(agentDir, encodePluginModelCatalogRelativePath("zai"));
-    mkdirSync(pluginDir, { recursive: true });
-    writeFileSync(sourcePath, contents, "utf8");
-    chmodSync(pluginDir, 0o500);
-
-    try {
+    const sourcePath = writeLegacy(contents);
+    await withPermissions(pluginDir, 0o500, 0o700, async () => {
       expect(migrateLegacyPluginModelCatalogs({ agentDir })).toEqual({
         migrated: 0,
         warnings: [expect.stringContaining("Could not remove migrated legacy provider catalog")],
@@ -598,9 +516,7 @@ describe("SQLite-backed plugin model catalogs", () => {
       await replaceCatalogs({ zai: refreshed });
       expectCatalogs({ zai: refreshed });
       expect(existsSync(sourcePath)).toBe(true);
-    } finally {
-      chmodSync(pluginDir, 0o700);
-    }
+    });
   });
 
   it("never deletes retained migrated credentials after a newer catalog replaces them", async () => {
@@ -646,7 +562,7 @@ describe("SQLite-backed plugin model catalogs", () => {
     expectMigration([0, "Legacy provider catalog was claimed before its migration was committed"], {
       beforeLegacyCatalogClaim: (pathname) => {
         // Doctor's claim hook is synchronous; model the other process's committed refresh.
-        withDatabase((database) => updateCatalog(database, refreshed));
+        updateCatalogCacheRow(agentDir, "zai", refreshed);
         unlinkSync(pathname);
       },
     });
@@ -746,15 +662,10 @@ describe("SQLite-backed plugin model catalogs", () => {
     const ids = ["anthropic", "zai", "\uE000", "𐀀"];
     const writes = Object.fromEntries(ids.toReversed().map((id) => [id, contents]));
     const catalogs = ids.map((pluginId) => ({ pluginId, contents }));
-    expect(await replaceCatalogs(writes)).toEqual({
-      changed: true,
-      catalogs,
-    });
-    expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual(catalogs);
-    expect(await replaceCatalogs(writes)).toEqual({
-      changed: false,
-      catalogs,
-    });
+    for (const changed of [true, false]) {
+      expect(await replaceCatalogs(writes)).toEqual({ changed, catalogs });
+      expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual(catalogs);
+    }
   });
 
   it("recognizes unchanged payloads and atomically removes stale provider rows", async () => {
@@ -770,15 +681,15 @@ describe("SQLite-backed plugin model catalogs", () => {
 
     expect(await replaceCatalogs(both)).toMatchObject({ changed: true });
     expect(await replaceCatalogs(both)).toMatchObject({ changed: false });
-    const unchanged = readCatalogCacheRow("zai");
+    const unchanged = readCatalogCacheRow(agentDir, "zai");
     const refreshed = catalogContents("fresh");
     const next: Record<string, string> = { zai, ...catalogRows("new") };
     // Exercise both row and payload batch boundaries without changing JSON semantics.
     next["new-35"] += " ".repeat(1024 * 1024);
     expect(await replaceCatalogs(next)).toMatchObject({ changed: true });
-    expect(readCatalogCacheRow("zai")).toEqual(unchanged);
+    expect(readCatalogCacheRow(agentDir, "zai")).toEqual(unchanged);
     expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toHaveLength(71);
-    expect(readCatalogCacheRow("new-35").value_json).toBe(next["new-35"]);
+    expect(readCatalogCacheRow(agentDir, "new-35").value_json).toBe(next["new-35"]);
     expect(await replaceCatalogs({ zai: refreshed })).toEqual({
       changed: true,
       catalogs: [{ pluginId: "zai", contents: refreshed }],

@@ -29,6 +29,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
+import { snapshot } from "./model-catalog-fixtures.test-support.js";
 import {
   applyRemoteModelCatalogUpdate,
   getPreparedModelRuntimeSnapshot,
@@ -86,7 +87,7 @@ async function startGateway() {
           name: model.name ?? model.id,
         })),
     );
-    return { entries, routeVariants: entries };
+    return snapshot(entries);
   });
   await refresh(config, {
     allowGatewaySubagentBinding: true,
@@ -146,7 +147,7 @@ describe("catalog source change on a running Gateway", () => {
       const discovered = { provider: "added", id: "discovered", name: "Discovered" };
       worker.mockImplementation(async (ids) => {
         const entries = ids?.includes("added") ? [declared, discovered] : [row, declared];
-        return { entries, routeVariants: entries };
+        return snapshot(entries);
       });
       const publish = async (cfg: OpenClawConfig) => {
         await refresh(cfg, { gatewayLifecycle: true, catalogMode: "static" });
@@ -219,71 +220,48 @@ describe("catalog source change on a running Gateway", () => {
     return {
       clock,
       adoption: (index: number) => adoptions[index],
-      endOperation: async () => await retirePluginCache(operation),
-      stop: async () => {
+      endOperation: () => retirePluginCache(operation),
+      [Symbol.asyncDispose]: async () => {
         await check.stop();
         await lifecycle.stop();
       },
     };
   }
 
-  it("adopts when the reload operation ends during the build", async () => {
-    const gateway = await changeSourceDuringReload();
-    try {
-      const held = holdPricing();
-      const check = gateway.clock.advanceBy(0);
-      await held.entered;
-      await gateway.endOperation();
-      held.release();
-      await check;
-
+  it.each(["before", "during"])(
+    "adopts when the operation ends %s the catalog build",
+    async (timing) => {
+      await using gateway = await changeSourceDuringReload();
+      if (timing === "before") {
+        await gateway.endOperation();
+        await gateway.clock.advanceBy(0);
+      } else {
+        const held = holdPricing();
+        const check = gateway.clock.advanceBy(0);
+        try {
+          await held.entered;
+          await gateway.endOperation();
+        } finally {
+          held.release();
+        }
+        await check;
+      }
       expect(await gateway.adoption(1)).toBe("published");
       expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(300);
-    } finally {
-      await gateway.stop();
-    }
-  });
+    },
+  );
 
-  it("adopts when the reload operation ended before the check ran", async () => {
-    const gateway = await changeSourceDuringReload();
-    try {
-      await gateway.endOperation();
-      await gateway.clock.advanceBy(0);
+  it("keeps reply dispatch published before and after the next scheduled check", async () => {
+    await using gateway = await changeSourceDuringReload();
+    await gateway.clock.advanceBy(0);
+    expect(await gateway.adoption(1)).toBe("published");
+    await gateway.endOperation();
+    expect(await replyDispatchAgent()).toBe("default");
 
-      expect(await gateway.adoption(1)).toBe("published");
-      expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(300);
-    } finally {
-      await gateway.stop();
-    }
-  });
-
-  it("keeps reply dispatch published after the reload operation ends", async () => {
-    const gateway = await changeSourceDuringReload();
-    try {
-      await gateway.clock.advanceBy(0);
-      expect(await gateway.adoption(1)).toBe("published");
-      await gateway.endOperation();
-
-      expect(await replyDispatchAgent()).toBe("default");
-    } finally {
-      await gateway.stop();
-    }
-  });
-
-  it("keeps later scheduled checks working after the reload operation ends", async () => {
-    const gateway = await changeSourceDuringReload();
-    try {
-      await gateway.clock.advanceBy(0);
-      expect(await gateway.adoption(1)).toBe("published");
-      await gateway.endOperation();
-
-      stored.mockReturnValue(bundle(400, mirror));
-      await gateway.clock.advanceBy(remoteRefresh.REMOTE_MODEL_CATALOG_TTL_MS);
-      expect(await gateway.adoption(2)).toBe("published");
-      expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(400);
-      expect(await replyDispatchAgent()).toBe("default");
-    } finally {
-      await gateway.stop();
-    }
+    stored.mockReturnValue(bundle(400, mirror));
+    await gateway.clock.advanceBy(remoteRefresh.REMOTE_MODEL_CATALOG_TTL_MS);
+    expect(await gateway.adoption(2)).toBe("published");
+    expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(400);
+    expect(await replyDispatchAgent()).toBe("default");
   });
 });

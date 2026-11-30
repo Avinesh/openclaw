@@ -48,12 +48,6 @@ import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import * as modelCatalog from "./model-catalog.js";
-import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
-import {
-  encodePluginModelCatalogRelativePath,
-  PLUGIN_MODEL_CATALOG_GENERATED_BY,
-  replacePersistedPluginModelCatalogs,
-} from "./plugin-model-catalog.js";
 import {
   acquireReadOnlyPreparedModelRuntime,
   markPreparedModelRuntimeSnapshotsStale,
@@ -61,6 +55,12 @@ import {
 import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import { loadAgentRuntimePluginRegistryHandle } from "./runtime-plugins.js";
+import {
+  boundCatalog,
+  catalogAuth,
+  persistCatalogs,
+  providerConfig,
+} from "./sessions/model-registry.test-support.js";
 import { acquireEffectiveToolInventoryRuntimeModelContext } from "./tools-effective-inventory.js";
 import type { EffectiveToolInventoryResult } from "./tools-effective-inventory.types.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -400,47 +400,24 @@ async function selectPersistedModel(fixture: ReturnType<typeof createFixture>) {
     defaults: { model: { primary: "other/configured" }, workspace: fixture.input.workspaceDir },
   };
   fixture.inventoryParams.modelId = persistedId;
-  const credential = { type: "api_key" as const, key: "cold-inventory-account-key" };
-  const authStore = {
-    version: 1,
-    profiles: { [provider + ":default"]: { ...credential, provider } },
-  };
-  await fixture.state.writeAuthProfiles(authStore);
-  const fingerprint = getPluginModelCatalogBinding({
-    provider,
-    pluginId,
-    config: fixture.config,
-    env: process.env,
-    credentials: { [provider]: credential },
-    authStore,
-    metadata: resolvePluginMetadataSnapshot({
+  const account = catalogAuth("cold-inventory-account-key", provider);
+  await fixture.state.writeAuthProfiles(account.authStore);
+  const row = providerConfig([{ id: persistedId, name: "Persisted session model" }], {
+    baseUrl: "https://inventory.invalid/v1",
+  });
+  await persistCatalogs(
+    fixture.input.agentDir,
+    boundCatalog(provider, pluginId, row, {
       config: fixture.config,
-      workspaceDir: fixture.input.workspaceDir,
+      env: process.env,
+      ...account,
+      metadata: resolvePluginMetadataSnapshot(fixture.input),
     }),
-  });
-  await replacePersistedPluginModelCatalogs({
-    agentDir: fixture.input.agentDir,
-    pluginCatalogWrites: {
-      [encodePluginModelCatalogRelativePath(pluginId)]: JSON.stringify({
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        listingFingerprints: { [provider]: expectDefined(fingerprint, "bound fixture listing") },
-        providers: {
-          [provider]: {
-            api: "openai-completions",
-            baseUrl: "https://inventory.invalid/v1",
-            models: [{ id: persistedId, name: "Persisted session model" }],
-          },
-        },
-      }),
-    },
-  });
+  );
 }
 
 function pickerIds(fixture: ReturnType<typeof createFixture>) {
-  const snapshot = resolvePluginMetadataSnapshot({
-    config: fixture.config,
-    workspaceDir: fixture.input.workspaceDir,
-  });
+  const snapshot = resolvePluginMetadataSnapshot(fixture.input);
   return planEffectiveModelCatalogRows({
     registry: snapshot.manifestRegistry,
     config: fixture.config,
@@ -621,10 +598,7 @@ it("joins cancelled preparation before replacing its database", async ({ signal 
   await withColdFixture(async (fixture) => {
     const input = fixture.runtimeInput;
     const gate = await fixture.pausePreparation();
-    const metadata = resolvePluginMetadataSnapshot({
-      config: fixture.config,
-      workspaceDir: input.workspaceDir,
-    });
+    const metadata = resolvePluginMetadataSnapshot(input);
     expect(metadata.registryDiagnostics).toEqual([]);
     expect(
       metadata.index.plugins.find((plugin) => plugin.pluginId === pluginId)?.syntheticAuthRefs,

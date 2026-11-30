@@ -17,6 +17,7 @@ import {
   modelDefinition,
   providerEntry,
 } from "./model-auth.fixtures.test-support.js";
+import { catalogWrites, generatedCatalog } from "./models-config-state.test-support.js";
 import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
@@ -34,7 +35,6 @@ import { planOpenClawModelsJsonSourceWithInput as planSource } from "./models-co
 import { ensureOpenClawModelsJson as ensureModels } from "./models-config.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
-  PLUGIN_MODEL_CATALOG_GENERATED_BY,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
 
@@ -72,8 +72,19 @@ let metadata: ReturnType<typeof createMetadata>;
 let agentDir: string;
 let rootPath: string;
 const context = () => ({ env: state.env, pluginMetadataSnapshot: metadata });
-const ensureConfigured = () =>
-  ensureModels({ models: { providers: { configured: native } } }, agentDir, context());
+const configured = configForProviders({ configured: native });
+const ensureConfigured = () => ensureModels(configured, agentDir, context());
+const seedCatalogs = (catalogs: Record<string, string>, env?: NodeJS.ProcessEnv) =>
+  replacePersistedPluginModelCatalogs({
+    agentDir,
+    env,
+    pluginCatalogWrites: catalogWrites(catalogs),
+  });
+function generatedOwner(plan: Awaited<ReturnType<typeof planSource>>) {
+  const generated = plan.pluginCatalogs.find(({ pluginId }) => pluginId === catalogOwner.id);
+  assert(generated, "The producing plugin must retain its generated catalog");
+  return generated;
+}
 beforeEach(async () => {
   clearRuntimeAuthProfileStoreSnapshots();
   state = await createOpenClawTestState({ label: "manual-root-catalog" });
@@ -138,23 +149,11 @@ it("withdraws only the successful empty listing from the saved catalog", async (
   const saved = { ...native, models: [modelDefinition("shared")] };
   const oldProviders = Object.fromEntries(familyProviderIds.map((id) => [id, saved]));
   const fingerprints = Object.fromEntries(familyProviderIds.map((id) => [id, id]));
-  const otherOwner = JSON.stringify({
-    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-    listingFingerprints: { foreign: "foreign" },
-    providers: { foreign: saved },
-  });
-  await replacePersistedPluginModelCatalogs({
-    agentDir,
-    env: state.env,
-    pluginCatalogWrites: {
-      "plugins/family/catalog.json": JSON.stringify({
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        listingFingerprints: fingerprints,
-        providers: oldProviders,
-      }),
-      "plugins/foreign/catalog.json": otherOwner,
-    },
-  });
+  const otherOwner = generatedCatalog({ foreign: saved }, { foreign: "foreign" });
+  await seedCatalogs(
+    { family: generatedCatalog(oldProviders, fingerprints), foreign: otherOwner },
+    state.env,
+  );
   const outcomes: ProviderCatalogOutcome[] = [
     {
       provider: "local",
@@ -210,25 +209,15 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
     providers: { fixture: manual, "auth-only": { apiKey: "auth-only-key", models: [] } },
   };
   let rootContents = JSON.stringify(root);
-  let pluginContents = JSON.stringify({
-    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-    providers: {
-      fixture: {
-        ...native,
-        baseUrl: "https://persisted.example/v1",
-        apiKey: "persisted-plugin-key",
-      },
-      "cached-fixture": { ...native, models },
-    },
+  let pluginContents = generatedCatalog({
+    fixture: { ...native, baseUrl: "https://persisted.example/v1", apiKey: "persisted-plugin-key" },
+    "cached-fixture": { ...native, models },
   });
 
   for (let pass = 0; pass < 3; pass++) {
     // Each pass starts from the prior planned generation, installed only by this fixture.
     await fs.writeFile(rootPath, rootContents);
-    await replacePersistedPluginModelCatalogs({
-      agentDir,
-      pluginCatalogWrites: { "plugins/catalog-owner/catalog.json": pluginContents },
-    });
+    await seedCatalogs({ [catalogOwner.id]: pluginContents });
     const persistedCatalogs = loadPersistedPluginModelCatalogsReadOnly(agentDir);
     const planned = await planSource({}, agentDir, {
       ...context(),
@@ -241,8 +230,7 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
     expect(plannedRoot).toEqual(root);
     expect(ids(plannedRoot.providers.fixture)).toEqual(["manual-model", ...modelIds]);
     expect(planned.pluginCatalogs).toHaveLength(1);
-    const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
-    assert(generated, "The refreshed plugin catalog must remain independently generated");
+    const generated = generatedOwner(planned);
     const generatedProviders = JSON.parse(generated.contents).providers;
     expect(generatedProviders.fixture.baseUrl).toBe(native.baseUrl);
     expect(generated.contents).not.toContain("persisted-plugin-key");
@@ -263,8 +251,7 @@ it("keeps discovery output under an unowned hook alias out of the root catalog",
 
   assert(planned.modelsJsonContents, "The plan must write a root catalog");
   expect(JSON.parse(planned.modelsJsonContents)).toEqual({ providers: {} });
-  const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
-  assert(generated, "The producing plugin must own the discovery output");
+  const generated = generatedOwner(planned);
   expect(Object.keys(JSON.parse(generated.contents).providers).toSorted()).toEqual([
     "fixture",
     "fixture-alias",
@@ -291,15 +278,7 @@ function discoveryParams(providers = ["fixture"], selected = providers) {
 }
 
 it("does not recover a generated native endpoint over an authored custom provider", async () => {
-  await replacePersistedPluginModelCatalogs({
-    agentDir,
-    pluginCatalogWrites: {
-      "plugins/catalog-owner/catalog.json": JSON.stringify({
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: { fixture: native },
-      }),
-    },
-  });
+  await seedCatalogs({ [catalogOwner.id]: generatedCatalog({ fixture: native }) });
   const authored = { id: "manual-model", name: "Authored model", contextWindow: 16384 };
   const explicit = {
     ...native,
@@ -395,26 +374,13 @@ it("keeps a recovered CLI backend catalog with its plugin when discovery skips i
   metadata = createPluginMetadataSnapshotFixture({
     plugins: [{ ...catalogOwner, cliBackends: ["fixture-cli"] }],
   });
-  await replacePersistedPluginModelCatalogs({
-    agentDir,
-    pluginCatalogWrites: {
-      "plugins/catalog-owner/catalog.json": JSON.stringify({
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: { "fixture-cli": native },
-      }),
-    },
-  });
+  await seedCatalogs({ [catalogOwner.id]: generatedCatalog({ "fixture-cli": native }) });
 
   // An authored provider keeps the plan from skipping, so the recovered entry must be placed.
-  const planned = await planSource(
-    { models: { providers: { configured: native } } },
-    agentDir,
-    context(),
-  );
+  const planned = await planSource(configured, agentDir, context());
 
   assert(planned.modelsJsonContents, "The plan must write a root catalog");
   expect(Object.keys(JSON.parse(planned.modelsJsonContents).providers)).toEqual(["configured"]);
-  const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
-  assert(generated, "The plan must keep the plugin catalog");
+  const generated = generatedOwner(planned);
   expect(Object.keys(JSON.parse(generated.contents).providers)).toContain("fixture-cli");
 });

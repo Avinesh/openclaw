@@ -32,21 +32,18 @@ async function catalogPlan(
   authStore: AuthProfileStore = { version: 1, profiles: {} },
   discoveryAuthConfig = cfg,
 ) {
+  const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "ollama", providers: discovery.providers.map(({ id }) => id) }],
+  });
   const plan = await planModelsJsonForTest({
     cfg,
     discoveryAuthConfig,
     agentDir,
     env: {},
-    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-      plugins: [{ id: "ollama", providers: discovery.providers.map(({ id }) => id) }],
-    }),
+    pluginMetadataSnapshot,
     authStore,
   });
-  const raw = plan.pluginCatalogWrites?.["plugins/ollama/catalog.json"];
-  const catalog = JSON.parse(expectDefined(raw, "Ollama writable plugin catalog")) as {
-    providers: { ollama: ModelProviderConfig };
-  };
-  return { plan, catalog: catalog.providers.ollama };
+  return { plan, pluginMetadataSnapshot };
 }
 
 const it = baseIt.extend<{ agentDir: string }>({
@@ -126,7 +123,13 @@ it.for([
       );
     });
     vi.stubGlobal("fetch", withFetchPreconnect(fetchMock));
-    const { plan, catalog } = await catalogPlan(cfg, agentDir, authStore, discoveryAuthConfig);
+    const { plan } = await catalogPlan(cfg, agentDir, authStore, discoveryAuthConfig);
+    const raw = expectDefined(
+      plan.pluginCatalogWrites?.["plugins/ollama/catalog.json"],
+      "Ollama writable plugin catalog",
+    );
+    const { providers } = JSON.parse(raw) as { providers: { ollama: ModelProviderConfig } };
+    const catalog = providers.ollama;
     // The source-derived marker is not secret material, even with equal bytes.
     if (runtimeKey !== NON_ENV_SECRETREF_MARKER) {
       expect(JSON.stringify(plan)).not.toContain(runtimeKey);
@@ -177,16 +180,7 @@ it("lists chat models pulled after setup, keeps setup model settings, and keeps 
   });
   vi.stubGlobal("fetch", withFetchPreconnect(fetchMock));
   const listedModels = async () => {
-    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-      plugins: [{ id: "ollama", providers: ["ollama"] }],
-    });
-    const plan = await planModelsJsonForTest({
-      cfg,
-      agentDir,
-      env: {},
-      pluginMetadataSnapshot,
-      authStore: { version: 1, profiles: {} },
-    });
+    const { plan, pluginMetadataSnapshot } = await catalogPlan(cfg, agentDir);
     return ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "captured:models.json", {
       config: cfg,
       pluginMetadataSnapshot,

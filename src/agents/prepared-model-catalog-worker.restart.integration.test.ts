@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import { createVerifiedSqliteSnapshot } from "../infra/sqlite-snapshot.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { withEnv } from "../test-utils/env.js";
@@ -24,9 +25,11 @@ import {
   EXTERNAL_AUTH_PATH_ENV,
   PROVIDER_ID,
   PLUGIN_ID,
+  catalogEntry,
   makeCatalogAgentFacts,
   catalogInput,
   createCatalogFixture,
+  createCatalogWorkerLayout,
   startCatalogBuild,
   writeFixtureFiles,
 } from "./prepared-model-catalog-worker.test-support.js";
@@ -39,211 +42,107 @@ import {
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
+const workerRoute = {
+  api: "openai-completions" as const,
+  baseUrl: "https://worker-catalog.invalid/v1",
+};
+
+function rows(catalog: ModelCatalogSnapshot, provider = PROVIDER_ID) {
+  return catalog.entries
+    .filter((row) => row.provider === provider)
+    .map((row) => row.id)
+    .toSorted();
+}
+
 async function startFreshCatalog(input: ReturnType<typeof catalogInput>) {
+  const owner: Pick<PreparedModelRuntimeOwner, "provenance" | "catalogInventory"> = {
+    provenance: "standalone",
+  };
   const retirement = new AbortController();
-  retireAfterTest(() => retirement.abort());
-  const build = (
-    await startCatalogBuild(input, retirement, { provenance: "standalone" }).pending
-  )[0]!;
+  const retire = () => retirement.abort();
+  retireAfterTest(retire);
+  const build = (await startCatalogBuild(input, retirement, owner).pending)[0]!;
   retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
-  return { snapshot: build.snapshot, retire: () => retirement.abort() };
+  const snapshot = build.snapshot;
+  return {
+    owner,
+    snapshot,
+    retire,
+    refresh: (provider?: string) =>
+      snapshot.loadFullModelCatalog!(
+        provider ? { refresh: true, wait: true, providerIds: [provider] } : { refresh: true },
+      ),
+  };
 }
 
 it("discovers an inline-key sibling on cold full acquisition without claiming static-only rows", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
   // No legacy catalog-only credential to recover: any saved rows would come from this listing.
-  await replacePersistedPluginModelCatalogs({
-    agentDir: fixture.agentDir,
-    env: fixture.env,
-    pluginCatalogWrites: {},
-  });
-  const staticProvider = "static-only";
-  const route = {
-    api: "openai-completions" as const,
-    baseUrl: "https://worker-catalog.invalid/v1",
-  };
+  await replacePersistedPluginModelCatalogs({ ...fixture, pluginCatalogWrites: {} });
   const input = catalogInput(fixture, {
     config: {
       ...fixture.config,
       agents: { defaults: { model: "default-provider/selected" } },
       models: {
         providers: {
-          [PROVIDER_ID]: { ...route, apiKey: "inline-key-not-real", models: [model("authored")] },
-          [staticProvider]: { ...route, models: [model("declared")] },
+          [PROVIDER_ID]: {
+            ...workerRoute,
+            apiKey: "inline-key-not-real",
+            models: [model("authored")],
+          },
+          "static-only": { ...workerRoute, models: [model("declared")] },
         },
       },
     },
   });
-  const owner: Pick<PreparedModelRuntimeOwner, "provenance" | "catalogInventory"> = {
-    provenance: "standalone",
-  };
-  const retirement = new AbortController();
-  retireAfterTest(() => retirement.abort());
-  const build = (await startCatalogBuild(input, retirement, owner).pending)[0]!;
-  retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
-  const catalog = await loadCompletedFullCatalog(build.snapshot);
-  const ids = (provider: string) =>
-    catalog.entries.filter((row) => row.provider === provider).map((row) => row.id);
-  expect(ids(staticProvider)).toContain("declared");
-  expect.soft(ids(PROVIDER_ID)).toContain("plugin-generation-v1");
-  const searched = owner.catalogInventory!.providers;
+  const first = await startFreshCatalog(input);
+  const catalog = await loadCompletedFullCatalog(first.snapshot);
+  expect(rows(catalog, "static-only")).toContain("declared");
+  expect.soft(rows(catalog)).toContain("plugin-generation-v1");
+  const searched = first.owner.catalogInventory!.providers;
   expect(searched.has("default-provider")).toBe(true); // Searched, but returned no rows.
-  expect(searched.has(staticProvider)).toBe(false);
-  retirement.abort();
+  expect(searched.has("static-only")).toBe(false);
+  first.retire();
   // This hook looked up unrelated credentials, not the inline key for the rows it returned.
   const restarted = await startFreshCatalog(input);
-  expect(restarted.snapshot.modelCatalog.entries).not.toContainEqual(
-    expect.objectContaining({ provider: PROVIDER_ID, id: "plugin-generation-v1" }),
-  );
+  expect(rows(restarted.snapshot.modelCatalog)).not.toContain("plugin-generation-v1");
 });
 
-it.each([
-  ["left", "right"],
-  ["right", "left"],
-])(
-  "restores both listings after scoped refreshes in %s, %s order only for matching credentials",
-  async (first, second) => {
-    const root = makeTempDir("openclaw-sibling-catalog-");
-    const pluginDir = path.join(root, "plugin");
-    const agentDir = path.join(root, "state", "agents", "main", "agent");
-    const workspaceDir = path.join(root, "workspace");
-    for (const dir of [pluginDir, agentDir, workspaceDir]) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const providerIds = ["left", "right"];
-    const calls = path.join(root, "listings.txt");
-    const keys = ["fixture-account-a-not-real", "fixture-account-b-not-real"] as const;
-    const pluginId = "catalog-siblings";
-    const configuredEndpoint = "https://catalog.invalid/team/api/v1?tenant=opaque-path-token";
-    writeFixtureFiles(pluginDir, {
-      "openclaw.plugin.json": {
-        id: pluginId,
-        providers: providerIds,
-        configSchema: { type: "object", properties: {} },
-      },
-      "index.cjs": `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
-      for (const id of ${JSON.stringify(providerIds)}) api.registerProvider({
-        id, label: id, auth: [], catalog: { run(ctx) {
-          const key = ctx.resolveProviderApiKey(id).discoveryApiKey;
-          const account = ${JSON.stringify(keys)}.indexOf(key);
-          if (account < 0) throw Error("Unknown fixture credential");
-          require("node:fs").appendFileSync(${JSON.stringify(calls)}, id + "\\n");
-          return { provider: { baseUrl: ${JSON.stringify(configuredEndpoint)}, api: "openai-completions",
-            models: [{ id: "learned-" + account, name: "Account model" }] } };
+type Resolver = "resolveProviderApiKey" | "resolveProviderAuth";
+const privateEndpoint = "https://catalog.invalid/team/api/v1?tenant=opaque-path-token";
+const keys = ["fixture-account-a-not-real", "fixture-account-b-not-real"] as const;
+const accounts = { [keys[0]]: "learned-a", [keys[1]]: "learned-b" };
+
+async function createListingFixture(
+  resolver: Resolver,
+  modelsByBearer: Record<string, string>,
+  routes?: Record<string, ModelProviderConfig>,
+) {
+  const { root, stateDir, agentDir, workspaceDir } = createCatalogWorkerLayout(makeTempDir);
+  const pluginDir = path.join(root, "plugin");
+  fs.mkdirSync(pluginDir);
+  const calls = path.join(root, "requests");
+  const pluginId = routes ? "catalog-siblings" : PLUGIN_ID;
+  const providers = routes ? Object.keys(routes) : [PROVIDER_ID];
+  const baseUrl = routes ? privateEndpoint : workerRoute.baseUrl;
+  writeFixtureFiles(pluginDir, {
+    "openclaw.plugin.json": {
+      id: pluginId,
+      providers,
+      configSchema: { type: "object", properties: {} },
+      modelCatalog: routes ? undefined : { discovery: { [PROVIDER_ID]: "refreshable" } },
+    },
+    "index.cjs": `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
+      for (const id of ${JSON.stringify(providers)}) api.registerProvider({ id, label: id, auth: [],
+        catalog: { run(ctx) {
+          const key = ctx.${resolver}(id).discoveryApiKey;
+          const model = ${JSON.stringify(modelsByBearer)}[key];
+          require("node:fs").appendFileSync(${JSON.stringify(calls)}, id + ":" + (model || "rejected") + "\\n");
+          if (!model) return { providers: {}, outcomes: [{ provider: id, status: "auth-rejected" }] };
+          return { provider: { api: "openai-completions", baseUrl: ${JSON.stringify(baseUrl)}, models: [{ id: model, name: model }] } };
         } },
       });
     } };`,
-    });
-    const config = {
-      agents: { defaults: { model: "left/authored" } },
-      models: {
-        providers: Object.fromEntries(
-          providerIds.map((id) => [
-            id,
-            {
-              baseUrl: configuredEndpoint,
-              api: "openai-completions" as const,
-              apiKey: {
-                source: "env" as const,
-                provider: "default",
-                id: `CATALOG_${id.toUpperCase()}_KEY`,
-              },
-              models: [model("authored")],
-            },
-          ]),
-        ),
-      },
-      plugins: { allow: [pluginId], load: { paths: [path.join(pluginDir, "index.cjs")] } },
-    };
-    const start = async (leftKey: string) => {
-      const env = {
-        ...process.env,
-        OPENCLAW_STATE_DIR: path.join(root, "state"),
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        CATALOG_LEFT_KEY: leftKey,
-        CATALOG_RIGHT_KEY: keys[0],
-      };
-      return {
-        ...(await startFreshCatalog(catalogInput({ agentDir, workspaceDir, config, env }))),
-        env,
-      };
-    };
-    const rows = (catalog: ModelCatalogSnapshot, provider: string) =>
-      catalog.entries
-        .filter((row) => row.provider === provider)
-        .map(({ id }) => id)
-        .toSorted();
-    const original = await start(keys[0]);
-    for (const id of [first, second]) {
-      const refresh = await original.snapshot.loadFullModelCatalog!({
-        providerIds: [id],
-        refresh: true,
-        wait: true,
-      });
-      expect(rows(refresh, id)).toEqual(["authored", "learned-0"]);
-    }
-    original.retire();
-    const requestsBeforeRestart = fs.readFileSync(calls, "utf8");
-    const same = await start(keys[0]);
-    for (const provider of providerIds) {
-      expect.soft(rows(same.snapshot.modelCatalog, provider)).toEqual(["authored", "learned-0"]);
-      expect(
-        same.snapshot.modelCatalog.entries.find(
-          (row) => row.provider === provider && row.id === "learned-0",
-        )?.baseUrl,
-      ).toBe(configuredEndpoint);
-    }
-    same.retire();
-    const rotated = await start(keys[1]);
-    expect.soft(rows(rotated.snapshot.modelCatalog, "left")).toEqual(["authored"]);
-    expect.soft(rows(rotated.snapshot.modelCatalog, "right")).toEqual(["authored", "learned-0"]);
-    expect(fs.readFileSync(calls, "utf8")).toBe(requestsBeforeRestart);
-    const refreshed = await rotated.snapshot.loadFullModelCatalog!({
-      providerIds: ["left"],
-      refresh: true,
-      wait: true,
-    });
-    expect(rows(refreshed, "left")).toEqual(["authored", "learned-1"]);
-    const [saved] = await loadPersistedPluginModelCatalogs(agentDir, [pluginId], rotated.env);
-    expect(saved!.contents).toContain("learned-1");
-    expect(saved!.contents).not.toContain("opaque-path-token");
-    for (const key of keys) {
-      expect(saved!.contents).not.toContain(key);
-    }
-  },
-);
-
-async function createAccountListingFixture(
-  resolver: "resolveProviderApiKey" | "resolveProviderAuth",
-  modelsByBearer: Record<string, string>,
-) {
-  const root = makeTempDir("openclaw-catalog-account-");
-  const stateDir = path.join(root, "state");
-  const agentDir = path.join(stateDir, "agents", "main", "agent");
-  const workspaceDir = path.join(root, "workspace");
-  const pluginDir = path.join(root, "plugin");
-  const calls = path.join(root, "requests");
-  for (const dir of [pluginDir, agentDir, workspaceDir]) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  writeFixtureFiles(pluginDir, {
-    "openclaw.plugin.json": {
-      id: PROVIDER_ID,
-      providers: [PROVIDER_ID],
-      modelCatalog: { discovery: { [PROVIDER_ID]: "refreshable" } },
-      configSchema: { type: "object", properties: {} },
-    },
-    "index.cjs": `const id = ${JSON.stringify(PROVIDER_ID)};
-    module.exports = { id, register(api) { api.registerProvider({ id, label: id, auth: [],
-      catalog: { run(ctx) {
-        const { discoveryApiKey } = ctx.${resolver}(id);
-        const model = ${JSON.stringify(modelsByBearer)}[discoveryApiKey];
-        require("node:fs").appendFileSync(${JSON.stringify(calls)}, (model || "rejected") + "\\n");
-        if (!model) return { providers: {}, outcomes: [{ provider: id, status: "auth-rejected" }] };
-        return { provider: { api: "openai-completions", baseUrl: "https://fixture.invalid/v1",
-          models: [{ id: model, name: model }] } };
-      } },
-    }); } };`,
   });
   const env = {
     ...process.env,
@@ -251,94 +150,117 @@ async function createAccountListingFixture(
     OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
   };
   await prepareSharedAuthStoreOwnership(env);
-  const input = catalogInput({
-    agentDir,
-    env,
-    workspaceDir,
-    config: {
-      agents: { defaults: { model: `${PROVIDER_ID}/default` } },
-      plugins: { allow: [PROVIDER_ID], load: { paths: [path.join(pluginDir, "index.cjs")] } },
-    },
-  });
+  const config = {
+    models: routes && { providers: routes },
+    agents: { defaults: { model: routes ? "left/authored" : `${PROVIDER_ID}/default` } },
+    plugins: { allow: [pluginId], load: { paths: [path.join(pluginDir, "index.cjs")] } },
+  };
   return {
-    agentDir,
-    env,
-    start: () => startFreshCatalog(input),
+    start: (overrides?: NodeJS.ProcessEnv) =>
+      startFreshCatalog(
+        catalogInput({ agentDir, workspaceDir, config, env: { ...env, ...overrides } }),
+      ),
     save: (store: ReturnType<typeof authStore>) =>
       withEnv(env, () => saveAuthProfileStore(store, agentDir)),
-    requests: () => fs.readFileSync(calls, "utf8").trim().split("\n"),
+    requests: () => fs.readFileSync(calls, "utf8"),
+    saved: async () =>
+      (await loadPersistedPluginModelCatalogs(agentDir, [pluginId], env))[0]!.contents,
   };
 }
+
+it.each([
+  ["left", "right"],
+  ["right", "left"],
+])(
+  "restores both listings after scoped refreshes in %s, %s order only for matching credentials",
+  async (first, second) => {
+    const route = (id: string) => ({
+      api: "openai-completions" as const,
+      baseUrl: privateEndpoint,
+      apiKey: { source: "env" as const, provider: "default", id },
+      models: [model("authored")],
+    });
+    const order = [first, second];
+    const fixture = await createListingFixture("resolveProviderApiKey", accounts, {
+      left: route("CATALOG_LEFT_KEY"),
+      right: route("CATALOG_RIGHT_KEY"),
+    });
+    const start = (leftKey: string) =>
+      fixture.start({ CATALOG_LEFT_KEY: leftKey, CATALOG_RIGHT_KEY: keys[0] });
+    const original = await start(keys[0]);
+    const listed = ["authored", "learned-a"];
+    for (const provider of order) {
+      expect(rows(await original.refresh(provider), provider)).toEqual(listed);
+    }
+    original.retire();
+    const requests = fixture.requests();
+    const same = await start(keys[0]);
+    for (const provider of order) {
+      expect.soft(rows(same.snapshot.modelCatalog, provider)).toEqual(listed);
+      expect(same.snapshot.modelCatalog.entries).toContainEqual(
+        catalogEntry("learned-a", { provider, baseUrl: privateEndpoint }),
+      );
+    }
+    same.retire();
+    const rotated = await start(keys[1]);
+    expect.soft(rows(rotated.snapshot.modelCatalog, "left")).toEqual(["authored"]);
+    expect.soft(rows(rotated.snapshot.modelCatalog, "right")).toEqual(listed);
+    expect(fixture.requests()).toBe(requests);
+    expect(rows(await rotated.refresh("left"), "left")).toEqual(["authored", "learned-b"]);
+    const saved = await fixture.saved();
+    expect(saved).toContain("learned-b");
+    for (const secret of [...keys, "opaque-path-token"]) {
+      expect(saved).not.toContain(secret);
+    }
+  },
+);
 
 it.each(["resolveProviderAuth", "resolveProviderApiKey"] as const)(
   "restores only the selected account's listing with two profiles (%s)",
   async (resolver) => {
+    const fixture = await createListingFixture(resolver, accounts);
     const a = `${PROVIDER_ID}:a`;
     const b = `${PROVIDER_ID}:b`;
-    const keyA = apiKey(PROVIDER_ID, "fixture-key-a-not-real");
-    const keyB = apiKey(PROVIDER_ID, "fixture-key-b-not-real");
-    const fixture = await createAccountListingFixture(resolver, {
-      [keyA.key]: "account-a",
-      [keyB.key]: "account-b",
-    });
-    const saveOrder = (...ids: string[]) =>
-      fixture.save(authStore({ [a]: keyA, [b]: keyB }, { order: { [PROVIDER_ID]: ids } }));
-    const ids = (catalog: ModelCatalogSnapshot) =>
-      catalog.entries.filter((row) => row.provider === PROVIDER_ID).map((row) => row.id);
-    saveOrder(a, b);
+    const profiles = { [a]: apiKey(PROVIDER_ID, keys[0]), [b]: apiKey(PROVIDER_ID, keys[1]) };
+    const select = (...ids: string[]) =>
+      fixture.save(authStore(profiles, { order: { [PROVIDER_ID]: ids } }));
+    select(a, b);
     const first = await fixture.start();
-    expect(ids(await first.snapshot.loadFullModelCatalog!({ refresh: true }))).toContain(
-      "account-a",
-    );
+    expect(rows(await first.refresh())).toContain("learned-a");
     first.retire();
     const requests = fixture.requests();
     const same = await fixture.start();
-    expect.soft(ids(same.snapshot.modelCatalog)).toContain("account-a");
+    expect.soft(rows(same.snapshot.modelCatalog)).toContain("learned-a");
     same.retire();
-    saveOrder(b, a);
+    select(b, a);
     const changed = await fixture.start();
-    expect(ids(changed.snapshot.modelCatalog)).not.toContain("account-a");
-    expect(fixture.requests()).toEqual(requests); // Neither restart listed models again.
-    expect(ids(await changed.snapshot.loadFullModelCatalog!({ refresh: true }))).toContain(
-      "account-b",
-    );
+    expect(rows(changed.snapshot.modelCatalog)).not.toContain("learned-a");
+    expect(fixture.requests()).toBe(requests); // Neither restart listed models again.
+    expect(rows(await changed.refresh())).toContain("learned-b");
   },
 );
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
   const profileId = `${PROVIDER_ID}:me@example.test`;
   const credential = oauth(PROVIDER_ID, Date.now() + 3_600_000);
-  const fixture = await createAccountListingFixture("resolveProviderAuth", {
+  const fixture = await createListingFixture("resolveProviderAuth", {
     [credential.access]: "Learned",
   });
   fixture.save(authStore({ [profileId]: credential }));
-  const learned = (catalog: ModelCatalogSnapshot) =>
-    catalog.entries.some(({ provider, id }) => provider === PROVIDER_ID && id === "Learned");
   const first = await fixture.start();
-  expect(learned(await first.snapshot.loadFullModelCatalog!({ refresh: true }))).toBe(true);
-  const [saved] = await loadPersistedPluginModelCatalogs(
-    fixture.agentDir,
-    [PROVIDER_ID],
-    fixture.env,
-  );
-  expect(saved!.contents).toContain("Learned");
+  expect(rows(await first.refresh())).toContain("Learned");
+  expect(await fixture.saved()).toContain("Learned");
   first.retire();
-
-  // The same generation that actually listed the model was fenced, not another sign-in.
-  fixture.save(
-    authStore({
-      [profileId]: createFailedOAuthRefreshFence(
-        createOAuthRefreshFence({ profileId, credential }),
-      ),
-    }),
-  );
+  // Fence the generation that actually listed the model, not another sign-in.
+  const fence = createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }));
+  fixture.save(authStore({ [profileId]: fence }));
   const restarted = await fixture.start();
-  const failed = await restarted.snapshot.loadFullModelCatalog!({ refresh: true });
+  const failed = await restarted.refresh();
   expect(failed.providerOutcomes).toContainEqual({
     provider: PROVIDER_ID,
     status: "auth-rejected",
   });
-  expect(learned(failed)).toBe(true);
+  expect(rows(failed)).toContain("Learned");
 });
 
 it("loads restored generated JSONC on the first writable catalog request", async () => {
@@ -348,40 +270,25 @@ it("loads restored generated JSONC on the first writable catalog request", async
     { [EXTERNAL_AUTH_PATH_ENV]: "" },
     { catalogControl: true },
   );
-  const stateDir = makeTempDir("openclaw-restored-catalog-");
-  const agentDir = path.join(stateDir, "agents", "main", "agent");
+  const { stateDir, agentDir } = createCatalogWorkerLayout(makeTempDir);
   const env = { ...fixture.env, OPENCLAW_STATE_DIR: stateDir };
   const emptyProvider = `${PROVIDER_ID}-alias`;
-  const route = {
-    baseUrl: "https://worker-catalog.invalid/v1",
-    api: "openai-completions" as const,
-    models: [],
+  const route = { ...workerRoute, models: [] };
+  const providers = {
+    [PROVIDER_ID]: { ...route, apiKey: "restored-fixture-key" },
+    [emptyProvider]: { ...route, apiKey: "restored-alias-fixture-key" },
   };
-  const config = {
-    ...fixture.config,
-    models: {
-      providers: {
-        [PROVIDER_ID]: { ...route, apiKey: "restored-fixture-key" },
-        [emptyProvider]: { ...route, apiKey: "restored-alias-fixture-key" },
-      },
-    },
-  };
+  const config = { ...fixture.config, models: { providers } };
   const input = catalogInput({ ...fixture, agentDir, env, config });
   const agentFacts = makeCatalogAgentFacts(input);
-  const pluginMetadataSnapshot = loadPluginMetadataSnapshot({
-    config,
-    workspaceDir: input.workspaceDir,
-    env,
-  });
+  const pluginMetadataSnapshot = loadPluginMetadataSnapshot(input);
   const binding = (provider: string) =>
     getPluginModelCatalogBinding({
+      ...agentFacts,
       provider,
       pluginId: PLUGIN_ID,
       metadata: pluginMetadataSnapshot,
       config,
-      env,
-      authStore: agentFacts.authStore,
-      credentials: agentFacts.credentials,
     });
   fs.writeFileSync(path.join(fixture.root, "catalog-control.txt"), "configured");
   const listingFingerprints = {
@@ -389,26 +296,20 @@ it("loads restored generated JSONC on the first writable catalog request", async
     [emptyProvider]: binding(emptyProvider),
   };
   expect(Object.values(listingFingerprints)).not.toContain(undefined);
+  const restored = { ...route, models: [{ id: "restored-only", name: "Restored model" }] };
   const contents = `{
     // Imported generated catalogs may use comments and trailing commas.
     "generatedBy": "${PLUGIN_MODEL_CATALOG_GENERATED_BY}",
     "listingFingerprints": ${JSON.stringify(listingFingerprints)},
     "providers": {
-      "${PROVIDER_ID}": {
-        "baseUrl": "https://worker-catalog.invalid/v1", "api": "openai-completions",
-        "models": [{ "id": "restored-only", "name": "Restored model" }],
-      },
-      "${emptyProvider}": {
-        "baseUrl": "https://worker-catalog.invalid/v1", "api": "openai-completions", "models": []
-      },
+      "${PROVIDER_ID}": ${JSON.stringify(restored)},
+      "${emptyProvider}": ${JSON.stringify(route)},
     },
   }`;
   await replacePersistedPluginModelCatalogs({
-    agentDir: fixture.agentDir,
-    env: fixture.env,
+    ...fixture,
     pluginCatalogWrites: { [encodePluginModelCatalogRelativePath(PLUGIN_ID)]: contents },
   });
-  fs.mkdirSync(agentDir, { recursive: true });
   const database = "openclaw-agent.sqlite";
   await createVerifiedSqliteSnapshot({
     sourcePath: path.join(fixture.agentDir, database),
@@ -424,9 +325,7 @@ it("loads restored generated JSONC on the first writable catalog request", async
   });
   const { modelCatalog, runtimeModels } = await worker.loadCatalog();
   expect(readCatalogWorkers()).toHaveLength(1);
-  expect(modelCatalog.entries).toContainEqual(
-    expect.objectContaining({ provider: PROVIDER_ID, id: "restored-only" }),
-  );
+  expect(modelCatalog.entries).toContainEqual(catalogEntry("restored-only"));
   expect(runtimeModels.has(emptyProvider)).toBe(false); // No new listing was published.
   // Empty discovery keeps the imported bytes through the writable host's save.
   await expect(loadPersistedPluginModelCatalogs(agentDir, [PLUGIN_ID], env)).resolves.toEqual([

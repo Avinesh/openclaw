@@ -11,39 +11,24 @@ import { dirname, join } from "node:path";
 import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
-import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js";
-import {
-  loadPersistedPluginModelCatalogsReadOnly,
-  PLUGIN_MODEL_CATALOG_GENERATED_BY,
-  replacePersistedPluginModelCatalogs,
-} from "../plugin-model-catalog.js";
+import { loadPersistedPluginModelCatalogsReadOnly } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { getModelRegistryRuntime } from "./model-registry-runtime.js";
 import { readModelRegistryPluginCatalogs } from "./model-registry-sources.js";
 import { ModelRegistry, type ProviderConfigInput } from "./model-registry.js";
 import {
-  installModelRegistryTestFixtures,
+  boundCatalog,
+  capturedCatalog,
+  catalogAuth,
+  generatedCatalog,
+  persistCatalogs,
   pluginOwnerSnapshot,
-  pluginOwnerSnapshotEntries,
+  providerConfig,
+  useModelsFileFixture,
 } from "./model-registry.test-support.js";
-
-const providerConfig = (models: unknown[], config: Record<string, unknown> = {}) => ({
-  baseUrl: "https://models.example/v1",
-  api: "openai-completions",
-  models,
-  ...config,
-});
-
-function catalog(providers: Record<string, unknown>) {
-  return { generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers };
-}
-const capturedCatalog = (pluginId: string, providers: Record<string, unknown>) => ({
-  pluginId,
-  liveProviderIds: Object.keys(providers),
-  contents: JSON.stringify(catalog(providers)),
-});
 
 const authResult = (apiKey?: string, headers?: Record<string, string | null>) => ({
   ok: true,
@@ -83,57 +68,28 @@ describe("ModelRegistry", () => {
     });
   });
 
-  const PLUGIN_MODEL_CATALOG_FILE = "catalog.json";
-
-  const { writeModelsJson, writeModelsJsonWithPluginCatalog, writeModelsJsonWithPluginCatalogs } =
-    installModelRegistryTestFixtures();
-  const writeRoot = (providers: Record<string, unknown> = {}) => writeModelsJson({ providers });
+  const writeRoot = useModelsFileFixture();
   const zai = providerConfig([{ id: "glm-5.1", name: "GLM 5.1" }]);
   const custom = providerConfig([{ id: "authored-model", name: "Authored Model" }], {
     apiKey: "authored-provider-test-key",
   });
-  const bindingAuth = (...ids: string[]) => ({
-    credentials: Object.fromEntries(
-      ids.map((id) => [id, { type: "api_key" as const, key: "fixture-key" }]),
-    ),
-    authStore: {
-      version: 1,
-      profiles: Object.fromEntries(
-        ids.map((id) => [
-          id + ":default",
-          { type: "api_key" as const, provider: id, key: "fixture-key" },
-        ]),
-      ),
-    },
-    env: {},
-  });
-  function pluginCatalog(pluginId: string, providers: Record<string, unknown>) {
-    return {
-      pluginRelativePath: join("plugins", pluginId, PLUGIN_MODEL_CATALOG_FILE),
-      pluginCatalog: {
-        ...catalog(providers),
-        listingFingerprints: Object.fromEntries(
-          Object.keys(providers).map((provider) => [
-            provider,
-            getPluginModelCatalogBinding({
-              provider,
-              pluginId,
-              metadata: pluginOwnerSnapshot(provider, pluginId),
-              config: {},
-              ...bindingAuth(provider),
-            }),
-          ]),
-        ),
-      },
-    };
-  }
-  function writeCatalogs(providers: Record<string, unknown>, root: unknown = { providers: {} }) {
-    return writeModelsJsonWithPluginCatalogs({
-      root,
-      pluginCatalogs: Object.entries(providers).map(([id, provider]) =>
-        pluginCatalog(id, { [id]: provider }),
-      ),
+  const bindingAuth = (...ids: string[]) => ({ env: {}, ...catalogAuth("fixture-key", ...ids) });
+  const pluginCatalog = (id: string, entry: unknown) =>
+    boundCatalog(id, id, entry, {
+      config: {},
+      metadata: pluginOwnerSnapshot(id),
+      ...bindingAuth(id),
     });
+  async function writeCatalogs(
+    providers: Record<string, unknown>,
+    rootProviders?: Record<string, unknown>,
+  ) {
+    const file = writeRoot(rootProviders);
+    await persistCatalogs(
+      dirname(file),
+      ...Object.entries(providers).map(([id, entry]) => pluginCatalog(id, entry)),
+    );
+    return file;
   }
   const oauthIds = (auth: AuthStorage) => auth.getOAuthProviders().map((provider) => provider.id);
   const createRegistry = (
@@ -146,7 +102,7 @@ describe("ModelRegistry", () => {
       custom: providerConfig([{ id: "example-model" }], { api: "openai-responses", apiKey }),
     });
   const ownerSnapshot = (...ids: string[]) =>
-    pluginOwnerSnapshotEntries(ids.map((id) => ({ providerId: id, pluginId: id })));
+    createPluginMetadataSnapshotFixture({ plugins: ids.map((id) => ({ id, providers: [id] })) });
   function oauthProviderConfig(name: string, apiKeyPrefix: string): ProviderConfigInput {
     const credentials = () => ({
       access: "test-token-placeholder",
@@ -349,7 +305,7 @@ describe("ModelRegistry", () => {
     expect(pluginCatalogs[0]!.contents).not.toContain("contextWindowSource");
     const registry = createRegistry(modelsPath, {
       pluginCatalogs,
-      pluginMetadataSnapshot: pluginOwnerSnapshot(provider, provider),
+      pluginMetadataSnapshot: pluginOwnerSnapshot(provider),
       ...bindingAuth(provider),
     });
     for (const candidate of [registry, registry.fork(AuthStorage.inMemory())]) {
@@ -382,7 +338,7 @@ describe("ModelRegistry", () => {
     const pluginMetadataSnapshot = ownerSnapshot("zai", "other");
     const registry = createRegistry(modelsPath, {
       modelsJsonContents: null,
-      pluginCatalogs: [capturedCatalog("zai", { zai })],
+      pluginCatalogs: [capturedCatalog("zai", { zai }, ["zai"])],
       pluginMetadataSnapshot,
     });
     const fork = registry.fork(AuthStorage.inMemory());
@@ -427,7 +383,7 @@ describe("ModelRegistry", () => {
   it("isolates invalid persisted plugin catalogs from valid models", async () => {
     const modelsPath = await writeCatalogs(
       { invalid: providerConfig([{ id: "invalid", contextWindow: 0 }]), zai },
-      { providers: { custom } },
+      { custom },
     );
     const registry = createRegistry(modelsPath, {
       pluginMetadataSnapshot: ownerSnapshot("invalid", "zai"),
@@ -439,18 +395,23 @@ describe("ModelRegistry", () => {
     expect(registry.find("invalid", "invalid")).toBeUndefined();
   });
 
+  const disabled = pluginOwnerSnapshot("zai");
+  disabled.index = {
+    ...disabled.index,
+    plugins: disabled.index.plugins.map((entry) => ({ ...entry, enabled: false })),
+  };
   it.each([
     ["non-generated", false, undefined],
-    ["without current ownership", true, pluginOwnerSnapshot("other", "other")],
-    ["owned by disabled plugins", true, pluginOwnerSnapshot("zai", "zai", false)],
+    ["without current ownership", true, pluginOwnerSnapshot("other")],
+    ["owned by disabled plugins", true, disabled],
   ] as const)("ignores %s catalog providers", async (_label, generated, pluginMetadataSnapshot) => {
-    const modelsPath = await writeModelsJsonWithPluginCatalog({
-      root: { providers: {} },
-      pluginRelativePath: join("plugins", "zai", PLUGIN_MODEL_CATALOG_FILE),
-      pluginCatalog: generated
-        ? pluginCatalog("zai", { zai }).pluginCatalog
-        : { providers: { zai } },
-    });
+    const modelsPath = writeRoot();
+    await persistCatalogs(
+      dirname(modelsPath),
+      generated
+        ? pluginCatalog("zai", zai)
+        : { pluginId: "zai", contents: JSON.stringify({ providers: { zai } }) },
+    );
     const registry = createRegistry(
       modelsPath,
       { pluginMetadataSnapshot, ...bindingAuth("zai") },
@@ -512,18 +473,11 @@ describe("ModelRegistry", () => {
     const observation = observeHostDataSql();
     try {
       const registry = await ModelRegistry.createAsync(auth, modelsPath, {
-        pluginMetadataSnapshot: pluginOwnerSnapshot("zai", "zai"),
+        pluginMetadataSnapshot: pluginOwnerSnapshot("zai"),
         ...authFacts,
       });
       expect(registry.find("zai", "before")).toBeDefined();
-      await replacePersistedPluginModelCatalogs({
-        agentDir: dirname(modelsPath),
-        pluginCatalogWrites: {
-          "plugins/zai/catalog.json": JSON.stringify(
-            pluginCatalog("zai", { zai: provider("after") }).pluginCatalog,
-          ),
-        },
-      });
+      await persistCatalogs(dirname(modelsPath), pluginCatalog("zai", provider("after")));
       await registry.refreshAsync();
       expect(registry.find("zai", "before")).toBeUndefined();
       expect(registry.fork(AuthStorage.inMemory()).find("zai", "after")).toBeDefined();
@@ -544,7 +498,7 @@ describe("ModelRegistry", () => {
       "catalog.json.doctor-importing-previous-process",
     );
     const contents = JSON.stringify(
-      catalog({ [providerId]: { ...zai, apiKey: "released-zai-provider-test-key" } }),
+      generatedCatalog({ [providerId]: { ...zai, apiKey: "released-zai-provider-test-key" } }),
     );
     mkdirSync(dirname(catalogPath), { recursive: true });
     writeFileSync(catalogPath, contents, "utf8");
@@ -579,13 +533,15 @@ describe("ModelRegistry", () => {
     }
     const modelsPath = await writeCatalogs(
       { anthropic: providerConfig([{ id: "healthy-model", name: "Healthy Model" }]) },
-      { providers: { custom } },
+      { custom },
     );
-    const sourcePath = join(dirname(modelsPath), "plugins", "zai", PLUGIN_MODEL_CATALOG_FILE);
+    const sourcePath = join(dirname(modelsPath), "plugins", "zai", "catalog.json");
     mkdirSync(dirname(sourcePath), { recursive: true });
     writeFileSync(
       sourcePath,
-      JSON.stringify(catalog({ zai: { apiKey: "unreadable-released-provider-test-key" } })),
+      JSON.stringify(
+        generatedCatalog({ zai: { apiKey: "unreadable-released-provider-test-key" } }),
+      ),
     );
     chmodSync(sourcePath, 0o000);
 
@@ -683,7 +639,7 @@ describe("ModelRegistry source composition", () => {
       root === null ? null : { [options.authoredProvider ?? provider]: root },
       AuthStorage.inMemory(options.credentials ?? {}),
       {
-        pluginCatalogs: [capturedCatalog(pluginId, { [provider]: cached })],
+        pluginCatalogs: [capturedCatalog(pluginId, { [provider]: cached }, [provider])],
         pluginMetadataSnapshot: pluginOwnerSnapshot(provider, pluginId),
       },
     );

@@ -373,6 +373,16 @@ module.exports = {
   return pluginFile;
 }
 
+export function createCatalogWorkerLayout(makeTempDir: (prefix: string) => string) {
+  const root = makeTempDir("openclaw-model-catalog-worker-");
+  const stateDir = path.join(root, "state");
+  const agentDir = path.join(stateDir, "agents", "main", "agent");
+  const workspaceDir = path.join(root, "workspace");
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  return { root, stateDir, agentDir, workspaceDir };
+}
+
 export async function createCatalogFixture(
   makeTempDir: (prefix: string) => string,
   spinMs: number,
@@ -386,14 +396,9 @@ export async function createCatalogFixture(
     codexNativeHomeScope?: "agent" | "user";
   },
 ) {
-  const root = makeTempDir("openclaw-model-catalog-worker-");
-  const stateDir = path.join(root, "state");
-  const agentDir = path.join(stateDir, "agents", "main", "agent");
-  const workspaceDir = path.join(root, "workspace");
+  const { root, stateDir, agentDir, workspaceDir } = createCatalogWorkerLayout(makeTempDir);
   const marker = path.join(root, "worker-marker.txt");
   const externalAuthPath = path.join(root, "external-auth.txt");
-  fs.mkdirSync(agentDir, { recursive: true });
-  fs.mkdirSync(workspaceDir, { recursive: true });
   const pluginFile = writeFixturePlugin({ root, spinMs, ...options });
   fs.writeFileSync(externalAuthPath, "A", "utf8");
   const env = {

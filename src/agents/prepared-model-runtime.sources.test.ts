@@ -13,29 +13,23 @@ import { createConfigIO } from "../config/io.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import type { AgentCredentialMap } from "./agent-auth-credentials.js";
 import * as ambientAuth from "./agent-auth-discovery.js";
 import * as modelDiscovery from "./agent-model-discovery.js";
 import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
-import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { modelDefinition, configForProviders } from "./model-auth.fixtures.test-support.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { resetModelsJsonReadyCacheForTest } from "./models-config-state.test-support.js";
 import { planOpenClawModelsJsonSourceWithInput } from "./models-config.core.js";
 import { ensureOpenClawModelsJson } from "./models-config.js";
 import * as modelsPlan from "./models-config.plan.js";
 import * as implicitCatalog from "./models-config.providers.implicit.js";
-import * as catalogAuth from "./plugin-model-catalog-auth.js";
-import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
+import * as catalogAuthCapture from "./plugin-model-catalog-auth.js";
 import * as catalogReads from "./plugin-model-catalog-read.js";
-import {
-  encodePluginModelCatalogRelativePath,
-  PLUGIN_MODEL_CATALOG_GENERATED_BY,
-} from "./plugin-model-catalog.js";
+import { encodePluginModelCatalogRelativePath } from "./plugin-model-catalog.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import {
@@ -52,6 +46,12 @@ import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
+import {
+  boundCatalog,
+  catalogAuth,
+  capturedCatalog,
+  pluginOwnerSnapshot,
+} from "./sessions/model-registry.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -62,22 +62,11 @@ afterEach(() => {
 const providerId = "prepared-source-fixture";
 const pluginId = "prepared-source-owner";
 const endpoint = "https://prepared.example.invalid/v1";
-const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: pluginId, providers: [providerId] }],
-});
+const metadata = pluginOwnerSnapshot(providerId, pluginId);
 
 const model = (id: string) =>
   modelDefinition(id, { reasoning: false, contextWindow: 32000, maxTokens: 2048 });
 
-const providerConfig = (provider: ModelProviderConfig): OpenClawConfig => ({
-  models: { providers: { [providerId]: provider } },
-});
-const catalogJson = (provider: ModelProviderConfig, generated = false, binding?: string) =>
-  JSON.stringify({
-    ...(generated ? { generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY } : {}),
-    ...(binding ? { listingFingerprints: { [providerId]: binding } } : {}),
-    providers: { [providerId]: provider },
-  });
 const registryFrom = (options: Parameters<typeof ModelRegistry.create>[2]) =>
   ModelRegistry.create(AuthStorage.inMemory({}), "captured:models.json", {
     pluginCatalogs: [],
@@ -138,9 +127,10 @@ function fixture(mode: "merge" | "replace" = "merge") {
     runtimeCapabilityModels: [],
     configuredGeneratedCatalogPluginIds: [],
   };
-  const modelsJsonContents = catalogJson({
-    ...configured,
-    models: [model("authored-only"), model("shared")],
+  const modelsJsonContents = JSON.stringify({
+    providers: {
+      [providerId]: { ...configured, models: [model("authored-only"), model("shared")] },
+    },
   });
   fs.writeFileSync(path.join(agentDir, "models.json"), modelsJsonContents);
   return { facts, generation, configured, staticConfig, modelsJsonContents };
@@ -158,36 +148,23 @@ function persistedFixture(configuredSource = true) {
     readOnly: true,
     config: configuredSource ? facts.input.config : {},
   };
-  facts.authStore = {
-    version: 1,
-    profiles: {
-      [providerId + ":default"]: { type: "api_key", provider: providerId, key: "synthetic-key" },
-    },
-  };
-  facts.credentials = { [providerId]: { type: "api_key", key: "synthetic-key" } };
+  const account = catalogAuth("synthetic-key", providerId);
+  facts.authStore = account.authStore;
+  facts.credentials = account.credentials;
   facts.templateAuthStorage = AuthStorage.inMemory(facts.credentials);
   facts.configuredGeneratedCatalogPluginIds = [pluginId];
   const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
   createCurrentOpenClawAgentDatabaseFixtures(path.join(agentDir, "template.sqlite"), [
     { path: databasePath, agentId: resolveAuthProfileDatabaseOwnerId(agentDir) },
   ]);
+  const persisted = { ...configured, models: [model("persisted-only")] };
   const catalogs = [
-    {
-      pluginId,
-      contents: catalogJson(
-        { ...configured, models: [model("persisted-only")] },
-        true,
-        getPluginModelCatalogBinding({
-          provider: providerId,
-          pluginId,
-          config: facts.input.config,
-          metadata,
-          env,
-          authStore: facts.authStore,
-          credentials: facts.credentials,
-        }),
-      ),
-    },
+    boundCatalog(providerId, pluginId, persisted, {
+      config: facts.input.config,
+      metadata,
+      env,
+      ...account,
+    }),
   ];
   const database = new DatabaseSync(databasePath);
   try {
@@ -227,17 +204,14 @@ describe("prepared catalog source composition", () => {
       await using cache = createPluginCache();
       bindPluginMetadataSnapshotCache(generation.pluginMetadataSnapshot, cache);
       facts.providerIds = [];
-      const credentials: AgentCredentialMap = authenticated
-        ? { [providerId]: { type: "api_key", key: "synthetic-key" } }
-        : {};
-      facts.credentials = credentials;
       if (!authenticated) {
+        facts.credentials = {};
         facts.authStore = { version: 1, profiles: {} };
+        facts.templateAuthStorage = AuthStorage.inMemory();
       }
-      facts.templateAuthStorage = AuthStorage.inMemory(credentials);
       vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
         store: facts.authStore,
-        credentials,
+        credentials: facts.credentials,
         authStorage: facts.templateAuthStorage,
       });
       vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});
@@ -293,7 +267,7 @@ describe("prepared catalog source composition", () => {
     const planner = vi
       .spyOn(modelsPlan, "planOpenClawModelsJson")
       .mockResolvedValue({ action: "skip" });
-    vi.spyOn(catalogAuth, "capturePluginModelCatalogAuth").mockResolvedValue([]);
+    vi.spyOn(catalogAuthCapture, "capturePluginModelCatalogAuth").mockResolvedValue([]);
     const sql = observeMainThreadSql({ includeClose: true });
     resetModelsJsonReadyCacheForTest();
     try {
@@ -384,14 +358,8 @@ describe("prepared catalog source composition", () => {
   it("publishes failed-discovery static rows once under the canonical provider", async () => {
     const aliasId = "prepared-source-alias";
     const { facts, generation, staticConfig } = fixture();
-    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-      plugins: [
-        {
-          id: pluginId,
-          providers: [providerId],
-          modelCatalog: { aliases: { [aliasId]: { provider: providerId } } },
-        },
-      ],
+    const pluginMetadataSnapshot = pluginOwnerSnapshot(providerId, pluginId, {
+      modelCatalog: { aliases: { [aliasId]: { provider: providerId } } },
     });
     // Single-provider static hooks answer under the canonical id and every runtime alias.
     const providerStaticModels = [providerId, aliasId].flatMap((provider) =>
@@ -519,11 +487,7 @@ describe("prepared catalog source composition", () => {
     async (difference) => {
       const { facts, generation, modelsJsonContents } = fixture();
       const registries: PreparedConfiguredModelRegistries = new Map();
-      const first = await prepareConfiguredRuntimeFactsBatch({
-        agentFacts: [facts],
-        pluginGeneration: generation,
-        registries,
-      });
+      const first = await prepareBatch({ facts, generation }, { registries });
       const agentDir = tempDirs.make("openclaw-prepared-sibling-");
       fs.writeFileSync(path.join(agentDir, "models.json"), modelsJsonContents);
       const credentials: PreparedModelRuntimeAgentFacts["credentials"] =
@@ -536,11 +500,7 @@ describe("prepared catalog source composition", () => {
         credentials,
         templateAuthStorage: AuthStorage.inMemory(credentials),
       };
-      const second = await prepareConfiguredRuntimeFactsBatch({
-        agentFacts: [sibling],
-        pluginGeneration: generation,
-        registries,
-      });
+      const second = await prepareBatch({ facts: sibling, generation }, { registries });
       expect(first.registryCount).toBe(1);
       expect(second.registryCount).toBe(difference === "same" ? 0 : 1);
       const firstRegistry = first.catalogs.get(facts.input)!.templateModelRegistry;
@@ -606,8 +566,8 @@ describe("prepared catalog source composition", () => {
         : { apiKey: undefined, headers: undefined };
       const baseUrl = generated ? "https://accepted.example.invalid/v1" : endpoint;
       const ids = generated ? ["shared", "generated-only"] : ["authored-only"];
-      const contents = catalogJson(
-        {
+      const providers = {
+        [providerId]: {
           ...configured,
           baseUrl,
           apiKey: "stale-key",
@@ -616,12 +576,13 @@ describe("prepared catalog source composition", () => {
             generated ? model(id) : Object.assign(model(id), { headers: { "X-Old-Model": "old" } }),
           ),
         },
-        generated,
-      );
+      };
       const registry = registryFrom({
-        config: providerConfig(generated ? { ...configured, ...current } : configured),
-        modelsJsonContents: generated ? null : contents,
-        pluginCatalogs: generated ? [{ pluginId, contents, liveProviderIds: [providerId] }] : [],
+        config: configForProviders({
+          [providerId]: generated ? { ...configured, ...current } : configured,
+        }),
+        modelsJsonContents: generated ? null : JSON.stringify({ providers }),
+        pluginCatalogs: generated ? [capturedCatalog(pluginId, providers, [providerId])] : [],
       });
       for (const id of ids) {
         const selected = registry.find(providerId, id)!;

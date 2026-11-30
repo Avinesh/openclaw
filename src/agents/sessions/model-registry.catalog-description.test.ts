@@ -1,23 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
-import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
+import { modelDefinition } from "../model-auth.fixtures.test-support.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
+import { capturedCatalog, pluginOwnerSnapshot } from "./model-registry.test-support.js";
 describe("ModelRegistry generated catalog description", () => {
   const provider = "listing-example";
   const pluginId = "listing-owner";
   const baseUrl = "https://listing.example.test/v1";
   // Live discovery's defaults for an ID the plugin's own rows do not describe.
   const discovered = (id: string) => ({
-    id,
-    name: id,
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 32_768,
+    ...modelDefinition(id, { reasoning: false, contextWindow: 128_000, maxTokens: 32_768 }),
     inference: { chat: true, chatEvidence: "unlikely" },
   });
   const hostedRow = (id: string) => ({
@@ -40,18 +34,23 @@ describe("ModelRegistry generated catalog description", () => {
   ])(
     "describes listed IDs while preserving reported efforts $efforts (catalog compat: $catalogCompat)",
     ({ efforts, catalogCompat }) => {
-      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: pluginId,
-            providers: [provider],
-            modelCatalog: {
-              providers: { [provider]: { baseUrl, api: "openai-completions", models: [] } },
-              discovery: { [provider]: "refreshable" },
-            },
-          },
-        ],
+      const listing = { baseUrl, api: "openai-completions" as const };
+      const pluginMetadataSnapshot = pluginOwnerSnapshot(provider, pluginId, {
+        modelCatalog: {
+          providers: { [provider]: { ...listing, models: [] } },
+          discovery: { [provider]: "refreshable" },
+        },
       });
+      const models = [
+        {
+          ...discovered("hosted-listed"),
+          compat:
+            efforts === undefined
+              ? undefined
+              : { supportedReasoningEfforts: efforts, supportsTemperature: false },
+        },
+        discovered("unknown-listed"),
+      ];
       const registry = withRemoteModelCatalogSnapshot(
         {
           sourceUrl: resolveRemoteCatalogUrl({}),
@@ -60,8 +59,7 @@ describe("ModelRegistry generated catalog description", () => {
           recommendations: {},
           providers: {
             [provider]: {
-              baseUrl,
-              api: "openai-completions",
+              ...listing,
               models: [
                 { ...hostedRow("hosted-listed"), ...(!catalogCompat ? { compat: undefined } : {}) },
                 hostedRow("hosted-unlisted"),
@@ -78,33 +76,7 @@ describe("ModelRegistry generated catalog description", () => {
             {
               modelsJsonContents: null,
               pluginCatalogs: [
-                {
-                  pluginId,
-                  liveProviderIds: [provider],
-                  contents: JSON.stringify({
-                    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-                    providers: {
-                      [provider]: {
-                        baseUrl,
-                        api: "openai-completions",
-                        models: [
-                          {
-                            ...discovered("hosted-listed"),
-                            ...(efforts === undefined
-                              ? {}
-                              : {
-                                  compat: {
-                                    supportedReasoningEfforts: efforts,
-                                    supportsTemperature: false,
-                                  },
-                                }),
-                          },
-                          discovered("unknown-listed"),
-                        ],
-                      },
-                    },
-                  }),
-                },
+                capturedCatalog(pluginId, { [provider]: { ...listing, models } }, [provider]),
               ],
               pluginMetadataSnapshot,
             },

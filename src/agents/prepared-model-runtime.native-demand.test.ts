@@ -2,7 +2,7 @@
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, beforeEach, expect, it, vi } from "vitest";
-import { withinTest } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
@@ -82,6 +82,14 @@ function nativeModel(provider: string, id: string, nativeRuntime: string, name =
 }
 
 const saved = { provider: "custom", id: "saved-model", name: "Saved model" };
+function savedConfig(...allow: string[]): OpenClawConfig {
+  return {
+    agents: {
+      entries: { pro: {} },
+      defaults: { model: "custom/saved-model", modelPolicy: { allow } },
+    },
+  };
+}
 
 function nativeConfig(
   model: string,
@@ -96,19 +104,19 @@ function nativeConfig(
   };
 }
 
-function publish(config: OpenClawConfig) {
-  return refreshPreparedModelRuntimeSnapshots(config, {
+async function publish(config: OpenClawConfig) {
+  await refreshPreparedModelRuntimeSnapshots(config, {
     gatewayLifecycle: true,
     catalogMode: "static",
   });
+  return readSnapshot(fixture.agentInput("pro", config))!;
 }
 
 async function prepareOwner(
   config: OpenClawConfig,
   options: PreparedModelCatalogRefreshOptions = { changedOnly: true },
 ) {
-  await publish(config);
-  const owner = readSnapshot(fixture.agentInput("pro", config))!;
+  const owner = await publish(config);
   await owner.loadFullModelCatalog!(options);
   return owner;
 }
@@ -116,12 +124,7 @@ async function prepareOwner(
 it("serves published models while native discovery outlives the requesting scope", async ({
   signal,
 }) => {
-  const config: OpenClawConfig = {
-    agents: {
-      entries: { pro: {} },
-      defaults: { model: "custom/saved-model", modelPolicy: { allow: ["custom/*"] } },
-    },
-  };
+  const config = savedConfig("custom/*");
   const discovered = { provider: "custom", id: "discovered-model", name: "Discovered model" };
   const started = createDeferredCore();
   const release = createDeferredCore();
@@ -201,13 +204,7 @@ function createPicker(
 }
 
 it("keeps headless picker discovery scoped and cached before full demand", async () => {
-  const config: OpenClawConfig = {
-    gateway: { controlUi: { enabled: false } },
-    agents: {
-      entries: { pro: {} },
-      defaults: { model: "custom/saved-model", modelPolicy: { allow: ["*"] } },
-    },
-  };
+  const config = { ...savedConfig("*"), gateway: { controlUi: { enabled: false } } };
   const native = nativeModel("custom", "native-model", "native-test");
   const otherNative = nativeModel("other", "other-native-model", "native-test");
   const uncredentialed = { provider: "other", id: "hosted-model", name: "Hosted model" };
@@ -216,8 +213,7 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(
     snapshot([saved, uncredentialed, fullOnly]),
   );
-  await publish(config);
-  const owner = readSnapshot(fixture.agentInput("pro", config))!;
+  const owner = await publish(config);
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
 
   await owner.loadNativeModelCatalog!();
@@ -255,12 +251,7 @@ it("keeps headless picker discovery scoped and cached before full demand", async
 it("keeps full-only picker rows while a new plugin generation revalidates their provider", async ({
   signal,
 }) => {
-  const config: OpenClawConfig = {
-    agents: {
-      entries: { pro: {} },
-      defaults: { model: "custom/saved-model", modelPolicy: { allow: ["*"] } },
-    },
-  };
+  const config = savedConfig("*");
   const outside = { provider: "outside", id: "hosted-full-only", name: "Hosted" };
   const declared = { provider: "static-only", id: "declared", name: "Declared" };
   const release = createDeferredCore();
@@ -278,8 +269,7 @@ it("keeps full-only picker rows while a new plugin generation revalidates their 
   const original = mocks.pluginMetadataSnapshot.index;
   try {
     mocks.pluginMetadataSnapshot.index = { ...original, policyHash: "replacement" };
-    await publish(config);
-    const owner = readSnapshot(fixture.agentInput("pro", config))!;
+    const owner = await publish(config);
     const refresh = owner.loadFullModelCatalog!({ changedOnly: true });
     const pending = await withinTest(pick(), signal);
     release.resolve();
@@ -578,11 +568,7 @@ describe("native selection authority", () => {
     entries: ModelCatalogEntry[],
     providerOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
   ) {
-    mocks.runPreparedModelCatalogWorker.mockResolvedValue({
-      entries,
-      routeVariants: [...entries],
-      ...(providerOutcomes ? { providerOutcomes } : {}),
-    });
+    mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot(entries, { providerOutcomes }));
   }
   function expectCatalogModels(
     actual: readonly ModelCatalogEntry[] | undefined,
@@ -636,8 +622,8 @@ describe("native selection authority", () => {
     const { resolveNativeModelPrimary } =
       await vi.importActual<typeof import("./agent-scope.js")>("./agent-scope.js");
     mocks.resolveNativeModelPrimary.mockImplementation(resolveNativeModelPrimary);
-    const a = { provider: "provider-a", id: "model", name: "A", nativeRuntime: runtimeA };
-    const b = { provider: "provider-b", id: "model", name: "B", nativeRuntime: "native-b" };
+    const a = nativeModel("provider-a", "model", runtimeA, "A");
+    const b = nativeModel("provider-b", "model", "native-b", "B");
     const loadA = vi.fn<() => Promise<AgentHarnessModelCatalogResult>>(async () => [a]);
     const loadB = vi.fn<() => Promise<AgentHarnessModelCatalogResult>>(async () => [b]);
     installHarnesses(
@@ -734,12 +720,11 @@ describe("native selection authority", () => {
           }),
         () => (leaseOpen ? lease.snapshot : undefined),
       );
-      await Promise.race([
+      await awaitGateBeforeSettlement(
         discovery.entered,
-        setup.then(() => {
-          throw new Error("Native model setup completed before selected discovery");
-        }),
-      ]);
+        setup,
+        "Native model setup completed before selected discovery",
+      );
       runCurrent = false;
       discovery.release();
       await expect(setup).rejects.toThrow("Native selection run authority revoked");
@@ -754,10 +739,8 @@ describe("native selection authority", () => {
     const { owner, a, b, loadA, loadB } = await pickerFixture(true, false, runtimeA);
     const api = { provider: "api-provider", id: "model", name: "API model" };
     setProviderCatalog([api], [{ provider: api.provider, status: "ready" }]);
-    loadB.mockResolvedValue({
-      entries: [b],
-      outcomes: [{ provider: b.provider, status: "ready" }],
-    });
+    const bReady = { provider: b.provider, status: "ready" } as const;
+    loadB.mockResolvedValue({ entries: [b], outcomes: [bReady] });
     await owner.loadFullModelCatalog!({ refresh: true });
     await owner.loadFullModelCatalog!({ refresh: true, providerIds: [a.provider] });
     const failure = {
@@ -770,24 +753,19 @@ describe("native selection authority", () => {
       entries: [],
       outcomes: [{ ...failure, provider: ` ${a.provider.toUpperCase()} ` }],
     });
-    loadB.mockResolvedValue({
-      entries: [updatedB],
-      outcomes: [{ provider: b.provider, status: "ready" }],
-    });
+    loadB.mockResolvedValue({ entries: [updatedB], outcomes: [bReady] });
     const partial = await owner.loadFullModelCatalog!({ refresh: true });
-    expect(partial.authoritative).toBe(false);
-    expect(partial.refreshFailed).toBeUndefined();
-    expect(partial.providerOutcomes).toContainEqual(failure);
-    expectCatalogModels(partial.entries, a, updatedB);
-
+    const expectRejection = (catalog: ModelCatalogSnapshot, ...expected: ModelCatalogEntry[]) => {
+      expect(catalog.authoritative).toBe(false);
+      expect(catalog.refreshFailed).toBeUndefined();
+      expect(catalog.providerOutcomes).toContainEqual(failure);
+      expectCatalogModels(catalog.entries, ...expected);
+    };
+    expectRejection(partial, a, updatedB);
     const nativeCalls = loadA.mock.calls.length;
     await renewProvider(owner, api.provider);
-    const renewed = owner.readFullModelCatalog!()!;
     expect(loadA).toHaveBeenCalledTimes(nativeCalls);
-    expect(renewed.authoritative).toBe(false);
-    expect(renewed.refreshFailed).toBeUndefined();
-    expect(renewed.providerOutcomes).toContainEqual(failure);
-    expectCatalogModels(renewed.entries, updatedB);
+    expectRejection(owner.readFullModelCatalog!()!, updatedB);
 
     // An empty successful result also represents disabled or missing optional apps.
     loadA.mockResolvedValue({ entries: [] });
@@ -806,18 +784,17 @@ describe("native selection authority", () => {
       entries: [],
       outcomes: [{ provider: a.provider, status: "unavailable", rejectionScope: "catalog" }],
     });
-    const partial = await owner.loadFullModelCatalog!({ refresh: true });
-    expect(partial.refreshFailed).toBe(true);
-    expect(partial.providerOutcomes?.filter(({ provider }) => provider === a.provider)).toEqual([
-      ready,
-    ]);
-    expectCatalogModels(partial.entries, api);
+    const refresh = async (refreshFailed?: boolean) => {
+      const catalog = await owner.loadFullModelCatalog!({ refresh: true });
+      expect(catalog.refreshFailed).toBe(refreshFailed);
+      expect(catalog.providerOutcomes?.filter(({ provider }) => provider === a.provider)).toEqual([
+        ready,
+      ]);
+      return catalog;
+    };
+    expectCatalogModels((await refresh(true)).entries, api);
     loadA.mockResolvedValue({ entries: [] });
-    const recovered = await owner.loadFullModelCatalog!({ refresh: true });
-    expect(recovered.refreshFailed).toBeUndefined();
-    expect(recovered.providerOutcomes?.filter(({ provider }) => provider === a.provider)).toEqual([
-      ready,
-    ]);
+    await refresh();
   });
   it("rejects native readiness that retires its owner after queue", async () => {
     const { owner, b, loadB } = await pickerFixture(true, true);

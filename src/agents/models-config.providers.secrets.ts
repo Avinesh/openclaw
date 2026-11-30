@@ -30,6 +30,7 @@ import {
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
+  resolveUsableCustomProviderApiKey,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "./model-auth-provider-config.js";
 import { resolveDirectProviderCredentialMode } from "./model-auth-runtime-shared.js";
@@ -465,13 +466,26 @@ function resolveConfigBackedProviderAuth(params: {
   const authProvider = params.provider;
   const mode = resolveCatalogDirectAuthMode(params.config, authProvider);
   const apiKeyPath = `${appendConfigPathSegment("models.providers", authProvider)}.apiKey`;
-  const sourceRef = resolveConfigSecretRef({
-    config: params.sourceConfigForSecrets,
-    path: apiKeyPath,
-    value: params.sourceConfigForSecrets?.models?.providers?.[authProvider]?.apiKey,
-    defaults: params.sourceConfigForSecrets?.secrets?.defaults,
-  });
-  if (sourceRef && sourceRef.source !== "env") {
+  const { ref: sourceRef } = resolveProviderConfigSecretInput(
+    params.config,
+    authProvider,
+    params.sourceConfigForSecrets,
+  );
+  if (sourceRef?.source === "env") {
+    // An authored SecretRef selects the credential; synthetic readiness is only a fallback.
+    const configured = resolveUsableCustomProviderApiKey({
+      cfg: params.config,
+      sourceConfig: params.sourceConfigForSecrets,
+      provider: authProvider,
+      env: params.env,
+    });
+    return {
+      apiKey: sourceRef.id,
+      discoveryApiKey: toDiscoveryApiKey(configured?.apiKey, params.prepared?.markers),
+      mode,
+    };
+  }
+  if (sourceRef && params.sourceConfigForSecrets) {
     // Runtime preparation leaves unavailable refs as objects. A paired string
     // is opaque credential data, even when its bytes spell a marker or env name.
     const discoveryApiKey = params.config?.models?.providers?.[authProvider]?.apiKey;
