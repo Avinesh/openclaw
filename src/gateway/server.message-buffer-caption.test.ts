@@ -178,14 +178,14 @@ it(
       .spyOn(catalogPersistence, "preparePluginModelCatalogSave")
       .mockImplementation(async (...args) => {
         const save = await prepareSave(...args);
-        return async (catalogs) => {
+        return async (...publication) => {
           if (delayedSave) {
-            return save(catalogs);
+            return save(...publication);
           }
           delayedSave = true;
           await withinTest(captured.promise, signal);
           try {
-            await save(catalogs);
+            await save(...publication);
           } finally {
             saved.resolve();
           }

@@ -33,11 +33,9 @@ import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenanc
 import { cloneAuthProfileStore } from "./auth-profiles/clone.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
+import { capturedCatalogEntrypointIdentity } from "./plugin-model-catalog-entrypoint.js";
 import { preparePluginModelCatalogSave } from "./plugin-model-catalog-save.js";
-import {
-  capturedCatalogEntrypointIdentity,
-  prepareModelCatalogWorkerContext,
-} from "./prepared-model-catalog-fingerprints.js";
+import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
 import {
   CatalogWorkerTaskPool,
   GATEWAY_CATALOG_WORKERS,

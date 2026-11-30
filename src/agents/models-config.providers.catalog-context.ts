@@ -160,12 +160,13 @@ export async function prepareProviderCatalogRun(
   },
 ): Promise<
   Parameters<typeof runProviderCatalog>[0] & {
+    isActive: () => boolean;
     timeoutMs?: number | null;
     finalizeCatalogResult?: (result: ProviderCatalogResult) => ProviderCatalogResult;
     preparedProfile?: RefreshedCatalogProfile;
   }
 > {
-  const { authStore, isActive, preparationAuthority, ...catalogParams } = params;
+  const { authStore, preparationAuthority, ...catalogParams } = params;
   if (!catalogPreparesOAuth(params.provider, params.providerIds)) {
     return catalogParams;
   }
@@ -186,7 +187,7 @@ export async function prepareProviderCatalogRun(
           env: params.env,
           provider: params.provider.id,
           resolveProviderAuth: params.resolveProviderAuth,
-          isActive,
+          isActive: catalogParams.isActive,
           onPreparationFailure: (profileIds) => {
             for (const profileId of profileIds) {
               failedProfileIds.add(profileId);
@@ -376,7 +377,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
   }
   const [{ runProviderCatalogWithTimeout }, { createProviderAuthResolver }] = await Promise.all([
     import("./models-config.providers.implicit.js"),
-    import("./models-config.providers.secrets.js"),
+    import("./models-config.providers.secrets.runtime.js"),
   ]);
   await withCurrentReadAuthority(authority, () => {});
   const selectedStore = { ...authStore, profiles: { [profileId]: credential } };

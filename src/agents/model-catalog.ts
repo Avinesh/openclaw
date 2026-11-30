@@ -52,7 +52,7 @@ type ManifestModelCatalogCacheEntry = {
 let manifestModelCatalogCache = new WeakMap<OpenClawConfig, ManifestModelCatalogCacheEntry>();
 const loadModelSuppression = createLazyPromise(() => import("./model-suppression.js"));
 const loadProviderApiKeyResolver = createLazyPromise(
-  () => import("./models-config.providers.secrets.js"),
+  () => import("./models-config.providers.secrets.runtime.js"),
 );
 
 function resetModelCatalogBuilderCacheForTest() {

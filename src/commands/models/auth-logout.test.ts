@@ -14,7 +14,6 @@ import {
   saveAuthProfileStore,
 } from "../../agents/auth-profiles/store-runtime.js";
 import * as catalogCredentials from "../../agents/plugin-model-catalog-credentials.js";
-import * as catalogs from "../../agents/plugin-model-catalog.js";
 import { createCliTtyMock } from "../../cli/test-runtime-capture.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
@@ -246,19 +245,20 @@ describe("models auth logout", () => {
         ),
       ];
       const scopes = ["plugin-model-catalog-v1", "plugin-model-catalog-migration-v1"];
+      const untouched = JSON.stringify(
+        { ...catalog, providers: { fixture: retainedProvider } },
+        null,
+        2,
+      );
       for (const agentDir of [main, child]) {
-        await catalogs.replacePersistedPluginModelCatalogs({
-          agentDir,
-          pluginCatalogWrites: {
-            [catalogs.encodePluginModelCatalogRelativePath("fixture")]: JSON.stringify(catalog),
-          },
-        });
         const db = catalogDatabase(agentDir, main);
         const insert = db.prepare(
           "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES (?, ?, ?, 1)",
         );
-        insert.run("plugin-model-catalog-migration-v1", "fixture", JSON.stringify(catalog));
         for (const scope of scopes) {
+          // Legacy catalogs could store credentials. New discovery never writes them here.
+          insert.run(scope, "fixture", JSON.stringify(catalog));
+          insert.run(scope, "untouched", untouched);
           for (const [index, contents] of unusableCatalogs.entries()) {
             insert.run(scope, `broken-${index}`, contents);
           }
@@ -273,10 +273,14 @@ describe("models auth logout", () => {
         const db = catalogDatabase(agentDir, main);
         for (const scope of scopes) {
           const rows = db
-            .prepare("SELECT key, value_json FROM cache_entries WHERE scope = ?")
+            .prepare("SELECT key, value_json FROM cache_entries WHERE scope = ? ORDER BY key")
             .all(scope) as Array<{ key: string; value_json: string }>;
-          expect(rows.map(({ key, value_json }) => [key, JSON.parse(value_json)])).toEqual([
-            ["fixture", { ...catalog, providers: { fixture: retainedProvider } }],
+          expect(rows).toEqual([
+            {
+              key: "fixture",
+              value_json: JSON.stringify({ ...catalog, providers: { fixture: retainedProvider } }),
+            },
+            { key: "untouched", value_json: untouched },
           ]);
         }
         expect(

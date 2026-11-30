@@ -67,10 +67,10 @@ it("captures cold shared and local credentials from the explicit root through wo
           throw new Error("Catalog auth must read in workers");
         };
         // These spies belong to the parent; the real worker isolates read the seeded rows.
-        using _local = vi
+        using localRead = vi
           .spyOn(persistedAuth, "loadPersistedAuthProfileStoreAtDatabasePath")
           .mockImplementation(parentRead);
-        using _shared = vi
+        using sharedRead = vi
           .spyOn(machineState, "readConfigMachineState")
           .mockImplementation(parentRead);
         await expect(capturePluginModelCatalogAuth(agentDir, state.env)).resolves.toEqual([
@@ -81,6 +81,8 @@ it("captures cold shared and local credentials from the explicit root through wo
           ),
           authOwner(localPath, { "fixture:local": ["synthetic-key"] }),
         ]);
+        expect(localRead).not.toHaveBeenCalled();
+        expect(sharedRead).not.toHaveBeenCalled();
       },
     );
   }));

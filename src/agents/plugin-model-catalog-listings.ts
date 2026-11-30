@@ -24,18 +24,12 @@ export function mergePluginModelCatalogListings(
   const oldBindings = asOptionalRecord(saved.listingFingerprints);
   // Legacy rows have no account evidence. They cannot qualify a new acquisition.
   if (!oldBindings) {
-    if (recoverableKeys) {
-      const withoutKnownKeys = stripPluginModelCatalogCredentials(
-        JSON.stringify(saved),
-        recoverableKeys,
-      );
-      if (
-        !withoutKnownKeys ||
-        stripPluginModelCatalogCredentials(withoutKnownKeys) !== withoutKnownKeys
-      ) {
-        // Keep Doctor's recovery source untouched until its credentials have a canonical copy.
-        return previous;
-      }
+    if (
+      recoverableKeys &&
+      stripPluginModelCatalogCredentials(JSON.stringify(saved), recoverableKeys, "reject") === null
+    ) {
+      // Keep Doctor's recovery source until every credential value has a canonical copy.
+      return previous;
     }
     return update;
   }

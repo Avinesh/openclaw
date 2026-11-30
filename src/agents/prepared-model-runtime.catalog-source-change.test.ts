@@ -183,9 +183,9 @@ describe("catalog source change on a running Gateway", () => {
     // Like the metadata loader, a snapshot belongs to the plugin inventory that read it.
     const metadata = await pluginMetadata.resolvePluginMetadataSnapshotAsync({ config });
     vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshotAsync").mockImplementation(async () => {
-      const snapshot = { ...metadata };
-      bindPluginMetadataSnapshotCache(snapshot, getPluginCache());
-      return snapshot;
+      const inventoryMetadata = { ...metadata };
+      bindPluginMetadataSnapshotCache(inventoryMetadata, getPluginCache());
+      return inventoryMetadata;
     });
     let current = config;
     vi.spyOn(remoteRefresh, "refreshRemoteModelCatalog").mockImplementation(async () => ({

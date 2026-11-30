@@ -40,7 +40,7 @@ import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { createProviderAuthResolver } from "./models-config.providers.secrets.runtime.js";
 import { resolveProviderAuthAliasMap, resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
 function createPluginManifestRecord(

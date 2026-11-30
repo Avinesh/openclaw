@@ -54,6 +54,7 @@ import {
   resolveImplicitProviderDiscoveryScope,
   type ProviderDiscoveryScope,
 } from "./models-config.providers.discovery-scope.js";
+import { resolveMissingProviderApiKey } from "./models-config.providers.secret-helpers.js";
 import type {
   ProviderApiKeyResolver,
   ProviderAuthResolver,
@@ -62,8 +63,7 @@ import type {
 import {
   createProviderApiKeyResolver,
   createProviderAuthResolver,
-  resolveMissingProviderApiKey,
-} from "./models-config.providers.secrets.js";
+} from "./models-config.providers.secrets.runtime.js";
 import type { PluginModelCatalogCredentialObservation } from "./plugin-model-catalog-binding.js";
 import {
   runProviderIsolated,
@@ -399,22 +399,23 @@ export async function runProviderCatalogWithTimeout(
 ): Promise<Awaited<ReturnType<typeof runProviderCatalog>> | undefined> {
   const timeoutMs = params.timeoutMs;
   let active = true;
+  const isActive = () => active && params.isActive?.() !== false;
   const catalogParams = {
     ...params,
-    isActive: () => active && params.isActive?.() !== false,
+    isActive,
     reportCatalogOutcome: (outcome: ProviderCatalogOutcome) => {
-      if (active && params.isActive?.() !== false) {
+      if (isActive()) {
         params.reportCatalogOutcome?.(outcome);
       }
     },
   };
   const runCatalog = async () => {
     const prepared = await prepareProviderCatalogRun(catalogParams);
-    if (!active) {
+    if (!isActive()) {
       return undefined;
     }
     const result = await runObservedProviderCatalog(prepared, params.observeCredential);
-    if (!active) {
+    if (!isActive()) {
       return undefined;
     }
     return prepared.finalizeCatalogResult ? prepared.finalizeCatalogResult(result) : result;

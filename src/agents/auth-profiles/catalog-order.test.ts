@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createProviderApiKeyResolver,
   createProviderAuthResolver,
-} from "../models-config.providers.secrets.js";
+} from "../models-config.providers.secrets.runtime.js";
 import {
   createApiKeyCredential,
   createUnresolvedOAuthCredential,

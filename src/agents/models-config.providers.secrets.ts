@@ -7,7 +7,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveProviderSyntheticAuthWithPlugin } from "../plugins/provider-runtime.js";
+import type { ProviderResolveSyntheticAuthContext } from "../plugins/provider-external-auth.types.js";
 import { readPreparedSyntheticAuthFact } from "../plugins/provider-synthetic-auth.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 import {
@@ -42,7 +42,7 @@ import {
   type ProviderApiKeyResolver,
   type ProviderAuthResolver,
 } from "./models-config.providers.secret-helpers.js";
-import type { AuthStorageData } from "./sessions/index.js";
+import type { AuthStorageData } from "./sessions/auth-storage-types.js";
 
 export type {
   ProviderApiKeyResolver,
@@ -58,6 +58,20 @@ export {
 
 type ProviderAuthLookupCaches = ReturnType<typeof resolveProviderEnvAuthLookupMaps>;
 type PreparedCatalogAuth = ReturnType<typeof prepareCatalogAuthLookup>;
+
+// Saved listings can read captured facts, but only live discovery receives the plugin resolver.
+type CatalogAuthSource =
+  | { prepared: PreparedCatalogAuth; resolveSyntheticAuth?: never }
+  | {
+      prepared?: never;
+      resolveSyntheticAuth: (params: {
+        provider: string;
+        config?: OpenClawConfig;
+        env?: NodeJS.ProcessEnv;
+        workspaceDir?: string;
+        context: ProviderResolveSyntheticAuthContext;
+      }) => { apiKey: string } | undefined;
+    };
 
 /** Capture only in-memory lookup facts. In this mode neither resolver can start plugin or file discovery. */
 export function prepareCatalogAuthLookup(
@@ -195,12 +209,14 @@ function resolveCatalogDirectAuthMode(
 
 /** Create a resolver over the credential map already selected for one lifecycle generation. */
 export function createProviderApiKeyResolverFromPreparedCredentials(
+  source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   credentials: Readonly<AuthStorageData>,
   config?: OpenClawConfig,
   workspaceDir?: string,
 ): ProviderApiKeyResolver {
   const resolveConfiguredOrEnvironment = createProviderApiKeyResolver(
+    source,
     env,
     { version: 1, profiles: {} },
     config,
@@ -264,14 +280,15 @@ function resolveProviderIdForAuthFromCaches(
 
 /** Create a resolver that returns redacted API-key markers for provider discovery. */
 export function createProviderApiKeyResolver(
+  source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   authStore: AuthProfileStore,
   config?: OpenClawConfig,
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
-  prepared?: PreparedCatalogAuth,
 ): ProviderApiKeyResolver {
+  const { prepared } = source;
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider: string) => {
     const lookupCaches = prepared?.caches ?? getLookupCaches();
@@ -284,7 +301,7 @@ export function createProviderApiKeyResolver(
       sourceConfigForSecrets,
       workspaceDir,
       syntheticAuthEnv,
-      prepared,
+      ...source,
       authStore,
     });
     const selected =
@@ -312,14 +329,15 @@ export function createProviderApiKeyResolver(
 
 /** Create a resolver that reports provider auth mode and provenance. */
 export function createProviderAuthResolver(
+  source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   authStore: AuthProfileStore,
   config?: OpenClawConfig,
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
-  prepared?: PreparedCatalogAuth,
 ): ProviderAuthResolver {
+  const { prepared } = source;
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider, options) => {
     const lookupCaches = prepared?.caches ?? getLookupCaches();
@@ -358,7 +376,7 @@ export function createProviderAuthResolver(
         env,
         workspaceDir,
         syntheticAuthEnv,
-        prepared,
+        ...source,
       });
       return direct
         ? { ...direct, source: direct.source ?? "none" }
@@ -415,7 +433,7 @@ export function createProviderAuthResolver(
         sourceConfigForSecrets,
         workspaceDir,
         syntheticAuthEnv,
-        prepared,
+        ...source,
         authStore,
       }) ?? { apiKey: undefined, discoveryApiKey: undefined, mode: "none", source: "none" }
     );
@@ -453,16 +471,17 @@ function resolveDirectCatalogAuth(
     : undefined;
 }
 
-function resolveConfigBackedProviderAuth(params: {
-  provider: string;
-  config?: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
-  sourceConfigForSecrets?: OpenClawConfig;
-  workspaceDir?: string;
-  syntheticAuthEnv?: NodeJS.ProcessEnv;
-  prepared?: PreparedCatalogAuth;
-  authStore: AuthProfileStore;
-}): CatalogAuth | undefined {
+function resolveConfigBackedProviderAuth(
+  params: CatalogAuthSource & {
+    provider: string;
+    config?: OpenClawConfig;
+    env?: NodeJS.ProcessEnv;
+    sourceConfigForSecrets?: OpenClawConfig;
+    workspaceDir?: string;
+    syntheticAuthEnv?: NodeJS.ProcessEnv;
+    authStore: AuthProfileStore;
+  },
+): CatalogAuth | undefined {
   const authProvider = params.provider;
   const mode = resolveCatalogDirectAuthMode(params.config, authProvider);
   const apiKeyPath = `${appendConfigPathSegment("models.providers", authProvider)}.apiKey`;
@@ -534,7 +553,7 @@ function resolveConfigBackedProviderAuth(params: {
   }
   const synthetic = params.prepared
     ? captured?.result
-    : resolveProviderSyntheticAuthWithPlugin({
+    : params.resolveSyntheticAuth({
         provider: authProvider,
         config: params.config,
         ...scope,

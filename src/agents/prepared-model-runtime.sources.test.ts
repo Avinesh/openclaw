@@ -16,6 +16,7 @@ import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/p
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { resolveAgentCredentialMapFromStore } from "./agent-auth-credentials.js";
 import * as ambientAuth from "./agent-auth-discovery.js";
 import * as modelDiscovery from "./agent-model-discovery.js";
 import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
@@ -211,7 +212,9 @@ describe("prepared catalog source composition", () => {
       }
       vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
         store: facts.authStore,
-        credentials: facts.credentials,
+        credentials: resolveAgentCredentialMapFromStore(facts.authStore, {
+          config: facts.input.config,
+        }),
         authStorage: facts.templateAuthStorage,
       });
       vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});

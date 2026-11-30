@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { planModelsJsonForTest } from "./models-config.plan.test-support.js";
 import type { resolveImplicitProviders } from "./models-config.providers.implicit.js";
-import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { createProviderAuthResolver } from "./models-config.providers.secrets.runtime.js";
 
 vi.mock("./model-auth-env.js", () => ({
   resolveEnvApiKey: () => null,

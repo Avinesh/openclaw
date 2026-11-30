@@ -338,11 +338,14 @@ test.for([
         }),
       },
     });
-    const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env);
+    const saveCatalog = await preparePluginModelCatalogSave(catalogAgentDir, process.env, {});
     turnBoundary.afterPrepare = async () => {
       turnBoundary.afterPrepare = undefined;
       // Reproduce discovery settling inside the input-command interval, without timing sleeps.
-      await saveCatalog([catalog]);
+      await saveCatalog(
+        { [encodePluginModelCatalogRelativePath(catalog.pluginId)]: catalog.contents },
+        true,
+      );
     };
   }
   const initial = captureInitial(key);

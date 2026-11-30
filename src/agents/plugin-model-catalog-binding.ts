@@ -17,14 +17,14 @@ import {
   createProviderAuthResolver,
   prepareCatalogAuthLookup,
 } from "./models-config.providers.secrets.js";
+import { capturedCatalogEntrypointIdentity } from "./plugin-model-catalog-entrypoint.js";
 import {
   resolvePluginModelCatalogOwnerPluginId,
   type PluginModelCatalogMetadataSnapshot,
 } from "./plugin-model-catalog.js";
-import { capturedCatalogEntrypointIdentity } from "./prepared-model-catalog-fingerprints.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
-import type { AuthStorageData } from "./sessions/auth-storage.js";
+import type { AuthStorageData } from "./sessions/auth-storage-types.js";
 
 export type PluginModelCatalogCredentialObservation = {
   method: "apiKey" | "auth";
@@ -92,13 +92,13 @@ export function getPluginModelCatalogBinding(params: {
     try {
       const resolve = method === "auth" ? createProviderAuthResolver : createProviderApiKeyResolver;
       auth = resolve(
+        { prepared },
         env,
         authStore,
         config,
         undefined,
         metadata.workspaceDir,
         params.env,
-        prepared,
       )(provider);
     } catch {
       // Missing materialization, closed synthetic scope or incompatible profile: no comparison.

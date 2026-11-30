@@ -22,6 +22,8 @@ import { loadPersistedAuthProfileStore } from "./auth-profiles/persisted.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { apiKey as fixtureApiKey, oauth } from "./model-catalog-fixtures.test-support.js";
+import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
+import { preparePluginModelCatalogSave } from "./plugin-model-catalog-save.js";
 import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
 import { createPreparedModelCatalogWorkerInput } from "./prepared-model-catalog-worker.js";
 import {
@@ -636,7 +638,7 @@ it.each<CatalogCredentialCase>([
   ],
   ["config", "$PENDING_KEY", { authored: "$PENDING_KEY", pending: true }],
 ])(
-  "preserves %s credential %s (%j) through discovery and the writable plan",
+  "uses %s credential %s (%j) for discovery without saving it in the catalog",
   async (owner, value, loader) => {
     const provider = "worker-secret-fixture";
     const state = await createOpenClawTestState({ label: "catalog-worker-secrets" });
@@ -650,9 +652,13 @@ it.each<CatalogCredentialCase>([
       await state.writeAuthProfiles({ version: 1, profiles: {} });
       const requests: boolean[] = [];
       const server = createServer((request, response) => {
-        requests.push(
-          request.url === "/v1/models" && request.headers.authorization === `Bearer ${value}`,
-        );
+        const accepted =
+          request.url === "/v1/models" && request.headers.authorization === `Bearer ${value}`;
+        requests.push(accepted);
+        if (!accepted) {
+          response.writeHead(401).end();
+          return;
+        }
         response.setHeader("content-type", "application/json");
         response.end('{"data":[{"id":"discovered-model","name":"Discovered model"}]}');
       });
@@ -789,6 +795,11 @@ module.exports = {
             expect(fs.existsSync(captureDirectory)).toBe(false);
           }
         };
+        const saveCatalogs = await preparePluginModelCatalogSave(
+          state.agentDir(),
+          env,
+          runtimeSource,
+        );
         const { inspection, ...result } = await request();
         expect(result.status).toBe("ok");
         expect(inspection).toMatchObject({
@@ -815,16 +826,19 @@ module.exports = {
           expect.arrayContaining([expect.objectContaining({ provider, id: "discovered-model" })]),
         );
         expect(inspection.plans).toHaveLength(1);
-        const catalog = inspection.plans[0]!.pluginCatalogs.find(
-          (entry) => entry.pluginId === provider,
-        );
-        expect(JSON.parse(catalog!.contents)).toMatchObject({
-          providers: { [provider]: { apiKey: loader ? value : NON_ENV_SECRETREF_MARKER } },
-        });
         const planText = JSON.stringify(inspection.plans);
         expect(planText).not.toContain("discoveryApiKey");
-        if (!loader && value !== NON_ENV_SECRETREF_MARKER) {
-          expect(planText).not.toContain(value);
+        expect(planText).not.toContain(value);
+        if (result.status !== "ok" || result.kind !== "catalog" || !result.pluginCatalogWrites) {
+          throw new Error("Expected a writable catalog from discovery");
+        }
+        await saveCatalogs(result.pluginCatalogWrites, true);
+        const [saved] = await loadPersistedPluginModelCatalogs(state.agentDir(), [provider], env);
+        expect(JSON.parse(saved!.contents)).toMatchObject({
+          providers: { [provider]: { baseUrl, models: [{ id: "discovered-model" }] } },
+        });
+        for (const secret of ['"apiKey"', NON_ENV_SECRETREF_MARKER, value]) {
+          expect(saved!.contents).not.toContain(secret);
         }
         if (value === "synthetic-worker-config-key") {
           const { inspection: _inspection, ...failure } = await request(true);

@@ -64,7 +64,7 @@ import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeou
 import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
-import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { createProviderAuthResolver } from "./models-config.providers.secrets.runtime.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {

@@ -333,6 +333,7 @@ src/agents/mcp-oauth-store-error.ts
 src/agents/mcp-startup-backoff.ts
 src/agents/model-auth-policy.ts
 src/agents/model-catalog-entry.ts
+src/agents/model-catalog-json.ts
 src/agents/model-catalog-lookup.ts
 src/agents/model-catalog-metadata.ts
 src/agents/model-compat-catalog.ts
@@ -354,6 +355,7 @@ src/agents/openai-routing.ts
 src/agents/operator-model-policy.ts
 src/agents/owner-display.ts
 src/agents/requester-origin.ts
+src/agents/plugin-model-catalog-listings.ts
 src/agents/plugin-model-catalog-repair.ts
 src/agents/plugin-model-catalog.kernel.ts
 src/agents/provider-auth-aliases.ts

@@ -3,13 +3,17 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "../model-catalog/remote-overlay.test-support.js";
+import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { authStore } from "./model-catalog-fixtures.test-support.js";
 import {
   catalogInput,
   createCatalogFixture,
+  PLUGIN_ID,
   PROVIDER_ID,
 } from "./prepared-model-catalog-worker.test-support.js";
 import { withPreparedModelCatalogOwner } from "./prepared-model-catalog.js";
+import { boundCatalog, persistCatalogs } from "./sessions/model-registry.test-support.js";
 import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
 const { makeTempDir } = usePreparedCatalogWorkerFixtures();
@@ -57,19 +61,43 @@ async function readStandaloneRows(discovery: "runtime" | "static") {
   manifest.modelCatalog.discovery = { [PROVIDER_ID]: discovery };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest), "utf8");
   const config: OpenClawConfig = {
-    ...fixture.config,
-    models: { catalogRefresh: { url: sourceUrl } },
+    plugins: fixture.config.plugins,
+    // Runtime inventory must come from the saved listing, not a configured model reference.
+    agents: discovery === "static" ? fixture.config.agents : undefined,
+    models: {
+      catalogRefresh: { url: sourceUrl },
+      providers:
+        discovery === "runtime"
+          ? { [PROVIDER_ID]: { ...route, apiKey: "hosted-metadata-fixture-key", models: [] } }
+          : undefined,
+    },
   };
   setRemoteModelCatalogOverlaySourcesForTest({
     bundledGeneratedAt: () => 1,
     readStoredCatalog: storedHostedCatalog,
   });
-  return await withEnvAsync(fixture.env, () =>
-    withPreparedModelCatalogOwner(
-      { ...catalogInput({ ...fixture, config }), readOnly: true },
-      (snapshot) => snapshot.modelCatalog.entries.filter((row) => row.provider === PROVIDER_ID),
-    ),
-  );
+  return await withEnvAsync(fixture.env, async () => {
+    const input = catalogInput({ ...fixture, config });
+    if (discovery === "runtime") {
+      await persistCatalogs(
+        fixture.agentDir,
+        boundCatalog(
+          PROVIDER_ID,
+          PLUGIN_ID,
+          { ...route, models: [{ id: "sqlite-model", name: "SQLite model" }] },
+          {
+            config,
+            env: fixture.env,
+            metadata: loadPluginMetadataSnapshot(input),
+            authStore: authStore(),
+          },
+        ),
+      );
+    }
+    return withPreparedModelCatalogOwner({ ...input, readOnly: true }, (snapshot) =>
+      snapshot.modelCatalog.entries.filter((row) => row.provider === PROVIDER_ID),
+    );
+  });
 }
 
 it("describes a listed model with the saved hosted catalog and keeps unlisted rows hidden", async () => {
