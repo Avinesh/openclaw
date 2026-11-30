@@ -88,7 +88,9 @@ const run = (binary, args) => execFileSync(binary, args, { env, cwd: root, stdio
 const call = promisify(execFile);
 const list = async (refresh = false) => {
   const args = ["models", "list", "--provider", "ollama", "--json"];
-  if (refresh) args.push("--refresh");
+  if (refresh) {
+    args.push("--refresh");
+  }
   const { stdout } = await call(cli, args, { env, cwd: root, timeout: 120_000 });
   return JSON.parse(stdout).models.map((model) => model.key);
 };
