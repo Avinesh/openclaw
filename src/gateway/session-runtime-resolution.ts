@@ -5,6 +5,8 @@ import { resolveAutoAgentHarnessId } from "../agents/harness/support.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginRegistry } from "../plugins/registry-types.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
 type RuntimeSelection = {
@@ -43,22 +45,29 @@ export function resolveSessionProjectedAutoRuntime(
   );
 }
 
+/** Placement belongs to the harness registry captured for this projection. */
+export function createRuntimePlacementProjection(registry?: PluginRegistry) {
+  const placement = new Map<string, ReturnType<typeof projectWorkerPlacementAgentRuntime>>();
+  return (runtime: Parameters<typeof projectWorkerPlacementAgentRuntime>[0]) => {
+    const key = JSON.stringify(runtime);
+    let value = placement.get(key);
+    if (!value) {
+      value = withPluginRuntimeRegistryScope(registry, () =>
+        projectWorkerPlacementAgentRuntime(runtime),
+      );
+      placement.set(key, value);
+    }
+    return value;
+  };
+}
+
 /** Share model-route decisions within a projection batch. */
 export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
   const metadata = new Map<string, ReturnType<typeof resolveCurrentSessionAgentRuntimeMetadata>>();
   const effective = new Map<string, string>();
-  const placement = new Map<string, ReturnType<typeof projectWorkerPlacementAgentRuntime>>();
   const contexts = new Map<string, ReturnType<typeof resolveModelContextTokenProjection>>();
   return {
-    placement(this: void, runtime: Parameters<typeof projectWorkerPlacementAgentRuntime>[0]) {
-      const key = JSON.stringify(runtime);
-      let value = placement.get(key);
-      if (!value) {
-        value = projectWorkerPlacementAgentRuntime(runtime);
-        placement.set(key, value);
-      }
-      return value;
-    },
+    placement: createRuntimePlacementProjection(),
     context(
       this: void,
       params: Pick<

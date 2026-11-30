@@ -27,6 +27,8 @@ import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
 import {
   projectModelCatalogEntryForRoute,
+  singleModelCatalogNativeRuntime,
+  createNativeCatalogRuntimeLookup,
   createConfiguredModelCatalogOverridesResolver,
   type ModelCatalogRouteProjection,
 } from "./model-catalog-route.js";
@@ -143,12 +145,7 @@ export function createModelCatalogView(params: {
     implicitNativeRuntime(entry: Pick<ModelCatalogEntry, "provider" | "id">) {
       // An API metadata donor is not evidence of API credentials. Host bindings
       // and credentials still take precedence in evaluateNative below.
-      const runtimes = new Set(
-        variantsOf(entry)?.flatMap((variant) =>
-          variant.nativeRuntime ? [variant.nativeRuntime] : [],
-        ),
-      );
-      return runtimes.size === 1 ? runtimes.values().next().value : undefined;
+      return singleModelCatalogNativeRuntime(variantsOf(entry));
     },
     project(
       entry: ModelCatalogEntry,
@@ -220,17 +217,9 @@ export function prepareModelCatalogView(params: {
     (params.view === "configured" || params.view === "default") &&
     params.snapshot.staticEntries?.length
   ) {
-    const policy = createModelVisibilityPolicy({
-      cfg: params.cfg,
-      catalog,
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
-      agentId: params.agentId,
-      ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
-      manifestPlugins: params.metadataSnapshot,
-    });
     const keyOf = createModelCatalogIdentityKeyResolver();
     const seen = new Set(catalog.map(keyOf));
+    let policy: ReturnType<typeof createModelVisibilityPolicy> | undefined;
     const retainedKey = params.retainedModel
       ? keyOf({
           provider: params.retainedModel.provider,
@@ -246,6 +235,18 @@ export function prepareModelCatalogView(params: {
     }
     for (const entry of params.snapshot.staticEntries) {
       const key = keyOf(entry);
+      if (seen.has(key)) {
+        continue;
+      }
+      policy ??= createModelVisibilityPolicy({
+        cfg: params.cfg,
+        catalog,
+        defaultProvider: DEFAULT_PROVIDER,
+        defaultModel,
+        agentId: params.agentId,
+        ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+        manifestPlugins: params.metadataSnapshot,
+      });
       const explicit = policy.configuredKeys.has(key) || key === retainedKey;
       const include =
         params.view === "configured"
@@ -253,18 +254,15 @@ export function prepareModelCatalogView(params: {
           : explicit ||
             (!discovered?.has(normalizeProviderId(entry.provider)) &&
               policy.allows({ provider: entry.provider, model: entry.id }));
-      if (!seen.has(key) && include) {
+      if (include) {
         seen.add(key);
         catalog.push(entry);
       }
     }
   }
   const isCurrent = () => params.isCurrent?.() ?? params.observationConfig === undefined;
-  const routes = createModelCatalogView({
-    cfg: params.cfg,
-    catalog,
-    routeVariants: params.snapshot.routeVariants,
-  });
+  // This reader only consumes native membership, never the physical API metadata donors.
+  const nativeVariants = createNativeCatalogRuntimeLookup(params.snapshot.routeVariants);
   const runtimePolicies = new WeakMap<
     ModelCatalogEntry,
     { policy: ReturnType<typeof resolveAgentHarnessPolicy>; hostConfigured?: boolean }
@@ -311,7 +309,10 @@ export function prepareModelCatalogView(params: {
           policy.runtimeSource === "implicit" &&
           policy.runtime === "auto"
         ) {
-          policy = { ...policy, runtime: routes.implicitNativeRuntime(entry) ?? policy.runtime };
+          const native = singleModelCatalogNativeRuntime(nativeVariants(entry));
+          if (native) {
+            policy = { ...policy, runtime: native };
+          }
         }
         prepared = { policy };
         runtimePolicies.set(entry, prepared);
@@ -322,7 +323,7 @@ export function prepareModelCatalogView(params: {
       }
       const observedNative =
         entry.nativeRuntime === runtime ||
-        routes.variantsOf(entry)?.some((variant) => variant.nativeRuntime === runtime) === true;
+        nativeVariants(entry)?.some((variant) => variant.nativeRuntime === runtime) === true;
       const provider = normalizeProviderId(entry.provider);
       if (prepared.hostConfigured === undefined) {
         const sameProvider =

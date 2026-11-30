@@ -192,21 +192,21 @@ export function resolveMergedModelProviderEntry(
   if (!normalizedProvider) {
     return undefined;
   }
-  const providers = Object.entries(config?.models?.providers ?? {});
-  // normalizeProviders trims keys but does not lowercase them. Preserve its
-  // exact-key precedence, then use the existing case-insensitive fallback.
-  const exactKey = providers.find(([providerId]) => providerId.trim() === requestedProvider)?.[0];
-  const fallbackKey = providers.find(
-    ([providerId]) => normalizeProviderId(providerId) === normalizedProvider,
-  )?.[0];
-  const providerKey = (exactKey ?? fallbackKey)?.trim();
-  if (!providerKey) {
-    return undefined;
-  }
+  let providerKey: string | undefined;
   let matched: ModelProviderConfig | undefined;
-  for (const [providerId, providerConfig] of providers) {
-    if (providerId.trim() !== providerKey) {
-      continue;
+  for (const [id, providerConfig] of Object.entries(config?.models?.providers ?? {})) {
+    const key = id.trim();
+    if (key !== providerKey) {
+      // The first folded spelling is the fallback. A later exact spelling displaces it;
+      // only equal trimmed spellings ever merge, regardless of where they occurred.
+      if (
+        key !== requestedProvider &&
+        (providerKey !== undefined || normalizeProviderId(key) !== normalizedProvider)
+      ) {
+        continue;
+      }
+      providerKey = key;
+      matched = undefined;
     }
     // Match normalizeProviders: later fields win, while omitted model rows keep
     // the earlier catalog instead of erasing it from route/auth decisions.
@@ -218,7 +218,7 @@ export function resolveMergedModelProviderEntry(
         }
       : providerConfig;
   }
-  return matched ? { providerKey, providerConfig: matched } : undefined;
+  return matched && providerKey ? { providerKey, providerConfig: matched } : undefined;
 }
 
 /** Resolves only the merged provider config when its canonical key is not needed. */

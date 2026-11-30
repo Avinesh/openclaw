@@ -422,16 +422,23 @@ export function resolveThinkingSelectionForModel(
     ...params,
     catalogResolver: () => candidate,
   });
-  const requestedLevel =
-    params.level ??
-    profile.defaultLevel ??
-    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off");
+  const requestedLevel = params.level ?? resolveThinkingDefaultFromProfile(profile, candidate);
   return {
     requestedLevel,
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
     // An empty profile may remap Off to Off without admitting it as a valid choice.
     supported: profile.levels.some((entry) => entry.id === requestedLevel),
   };
+}
+
+export function resolveThinkingDefaultFromProfile(
+  profile: ResolvedThinkingProfile,
+  candidate: ThinkingCatalogEntry | undefined,
+): ThinkLevel {
+  return (
+    profile.defaultLevel ??
+    (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off")
+  );
 }
 
 /** Return whether a specific thinking level is supported by provider/model. */

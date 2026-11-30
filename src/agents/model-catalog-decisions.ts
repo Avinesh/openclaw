@@ -5,6 +5,7 @@ import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
 import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
 import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
 import {
   withCurrentReadAuthority,
@@ -246,11 +247,19 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     },
   };
   // Share only stable provider/config indexes within this decision owner, never account decisions.
-  const resolveOpenAIProviderRoutes = createProviderModelRoutesResolver({
-    provider: "openai",
-    config: params.cfg,
-    env: process.env,
-  });
+  let openAIRoutes: ReturnType<typeof createProviderModelRoutesResolver> | undefined;
+  const resolveOpenAIProviderRoutes: NonNullable<typeof openAIRoutes> = (observed) => {
+    openAIRoutes ??= withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: params.pluginRegistry },
+      () =>
+        createProviderModelRoutesResolver({
+          provider: "openai",
+          config: params.cfg,
+          env: process.env,
+        }),
+    );
+    return openAIRoutes(observed);
+  };
   const nativeEvaluator = prepareModelCatalogView({
     ...params,
     snapshot,

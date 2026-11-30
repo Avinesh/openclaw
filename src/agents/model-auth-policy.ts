@@ -2,42 +2,56 @@ import type {
   ProviderModelAuthPolicy,
   ProviderModelAuthPolicyContext,
 } from "../plugin-sdk/provider-model-types.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderModelPolicySurface } from "../plugins/provider-model-routes.js";
 import { resolveProviderModelRouteAuthRequirement } from "./provider-model-route-auth.js";
 
 /** Credential renewal and inference authorization are independent provider contracts. */
 export function resolveProviderModelAuthPolicy(
   context: ProviderModelAuthPolicyContext,
+  surface = resolveProviderModelPolicySurface(context.provider),
 ): ProviderModelAuthPolicy {
   return (
-    resolveProviderModelPolicySurface(context.provider)?.resolveModelAuthPolicy?.(context) ?? {
+    surface?.resolveModelAuthPolicy?.(context) ?? {
       authRequirement: resolveProviderModelRouteAuthRequirement(context.mode) ?? null,
       compatible: true,
     }
   );
 }
 
-export function isAuthModeAllowedForRoute(
-  provider: string,
-  target: {
-    api?: string | null;
-    baseUrl?: unknown;
-    authRequirement?: ProviderModelAuthPolicy["authRequirement"];
-  },
-  mode: string | undefined,
-  authFlow?: string,
-): boolean {
-  const policy = resolveProviderModelAuthPolicy({
-    provider,
-    mode,
-    authFlow,
-    api: target.api ?? undefined,
-    baseUrl: typeof target.baseUrl === "string" ? target.baseUrl : undefined,
-  });
+/** Bind the artifact, not a policy result: each physical route still asks its owner. */
+export function createModelAuthRoutePolicy(metadata?: PluginMetadataSnapshot) {
+  const surfaces = new Map<string, ReturnType<typeof resolveProviderModelPolicySurface>>();
   return (
-    policy.compatible &&
-    (!target.authRequirement || policy.authRequirement === target.authRequirement)
-  );
+    provider: string,
+    target: {
+      api?: string | null;
+      baseUrl?: unknown;
+      authRequirement?: ProviderModelAuthPolicy["authRequirement"];
+    },
+    mode: string | undefined,
+    authFlow?: string,
+  ): boolean => {
+    let surface = surfaces.get(provider);
+    if (surface === undefined && metadata) {
+      surface = resolveProviderModelPolicySurface(provider, metadata);
+      surfaces.set(provider, surface);
+    }
+    const policy = resolveProviderModelAuthPolicy(
+      {
+        provider,
+        mode,
+        authFlow,
+        api: target.api ?? undefined,
+        baseUrl: typeof target.baseUrl === "string" ? target.baseUrl : undefined,
+      },
+      surface,
+    );
+    return (
+      policy.compatible &&
+      (!target.authRequirement || policy.authRequirement === target.authRequirement)
+    );
+  };
 }
 
 type ModelAuthPolicyParams = {

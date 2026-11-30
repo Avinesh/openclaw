@@ -164,27 +164,30 @@ it.each([undefined, "ultra"] as const)(
 );
 
 it("keeps logical defaults separate from donor levels", () => {
-  const logicalPolicy: PreparedThinkingPolicy["resolve"] = () => ({
+  const logicalPolicy = vi.fn<PreparedThinkingPolicy["resolve"]>(() => ({
     levels: [{ id: "off" }, { id: "medium" }, { id: "high" }],
     defaultLevel: "medium",
-  });
+  }));
   const donorPolicy: PreparedThinkingPolicy["resolve"] = () => ({
     levels: [{ id: "off" }, { id: "low", label: "On" }, { id: "high" }],
     defaultLevel: "high",
   });
   const catalog = [policyEntry("logical", logicalPolicy), policyEntry("donor", donorPolicy)];
-  const profile = thinkingProfile({
+  const query = {
     ...mainThinking,
     provider: "logical",
     model: "Reasoner",
-    thinkingPolicyProvider: "donor",
     modelCatalog: catalog,
     catalogResolver: thinking.createThinkingCatalogResolver(catalog),
-  });
+  };
+  const profile = thinkingProfile({ ...query, thinkingPolicyProvider: "donor" });
   expect(profile.thinkingLevels).toEqual(
     ["off", "low", "high", "ultra"].map((id) => ({ id, label: id === "low" ? "On" : id })),
   );
   expect(profile.thinkingDefault).toBe("low");
+  logicalPolicy.mockClear();
+  expect(thinkingProfile(query).thinkingDefault).toBe("medium");
+  expect(logicalPolicy).toHaveBeenCalledTimes(1);
 });
 
 it("retains an authoritative absent policy across all default and clamp reads", () => {

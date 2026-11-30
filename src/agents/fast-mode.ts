@@ -33,25 +33,29 @@ type FastModeState = {
   fastAutoOnSeconds: number;
 };
 
-export function resolveFastModeState(params: {
+type FastModeParams = {
   cfg: OpenClawConfig | undefined;
   provider: string;
   /** Undefined before a model is chosen; session, agent and global settings still apply. */
   model: string | undefined;
   agentId?: string;
   sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
-}): FastModeState {
-  const { defaultParams, modelParams, agentModelParams, agentParams } =
-    resolveModelExtraParamSources({
-      config: params.cfg,
-      provider: params.provider,
-      modelId: params.model,
-      agentId: params.agentId,
-    });
-  const fastAutoOnSeconds = resolveFastModeModelAutoOnSeconds({
-    ...params,
-    modelParamSources: [agentModelParams, modelParams],
+};
+
+function fastModeParamSources(params: FastModeParams) {
+  return resolveModelExtraParamSources({
+    config: params.cfg,
+    provider: params.provider,
+    modelId: params.model,
+    agentId: params.agentId,
   });
+}
+
+export function resolveFastModeSelection(
+  params: FastModeParams,
+  sources = fastModeParamSources(params),
+) {
+  const { defaultParams, modelParams, agentModelParams, agentParams } = sources;
   let mode = normalizeFastMode(params.sessionEntry?.fastMode);
   let source: FastModeSource = "session";
   if (mode === undefined) {
@@ -92,7 +96,17 @@ export function resolveFastModeState(params: {
     mode: mode ?? false,
     requestMode,
     enabled: mode === "auto" || mode === true || mode === "ultrafast",
-    source: mode === undefined ? "default" : source,
-    fastAutoOnSeconds,
+    source: mode === undefined ? ("default" as const) : source,
+  };
+}
+
+export function resolveFastModeState(params: FastModeParams): FastModeState {
+  const sources = fastModeParamSources(params);
+  return {
+    ...resolveFastModeSelection(params, sources),
+    fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({
+      ...params,
+      modelParamSources: [sources.agentModelParams, sources.modelParams],
+    }),
   };
 }

@@ -65,11 +65,11 @@ import {
 } from "./model-auth-env-vars.js";
 import { resolveProviderEnvAuthEvidence } from "./model-auth-env.js";
 import { isSecretRefHeaderValueMarker } from "./model-auth-markers.js";
-import { isAuthModeAllowedForRoute, resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
+import { createModelAuthRoutePolicy, resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import {
+  createProviderConfigSecretInputLookup,
   hasSyntheticLocalProviderAuthConfig,
   hasUsableCustomProviderApiKey,
-  resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "./model-auth-provider-config.js";
@@ -134,6 +134,9 @@ export function createModelAuthAvailabilityResolver(
 ): ModelAuthAvailabilityResolver {
   // Captured catalog policy already owns its immutable authored source.
   const sourceConfig = getRuntimeConfigCapture(params.cfg)?.source;
+  const isAuthModeAllowedForRoute = createModelAuthRoutePolicy(
+    sourceConfig ? params.metadataSnapshot : undefined,
+  );
   const isPluginAuthProvider = (provider: string) =>
     resolveProviderAuthScope({
       provider,
@@ -214,8 +217,7 @@ export function createModelAuthAvailabilityResolver(
     return aliasMap[normalized] ?? normalized;
   };
   const canRefreshOAuth = createOAuthRefreshAuthority(external, params.canRefreshProviderOAuth);
-  const providerInput = (provider: string) =>
-    resolveProviderConfigSecretInput(params.cfg, provider, sourceConfig);
+  const providerInput = createProviderConfigSecretInputLookup(params.cfg, sourceConfig);
   const prepareAuthTarget = (provider: string, ref: ModelAuthAvailabilityRef): AuthTarget => {
     if (ref.api != null && ref.baseUrl != null) {
       return ref;
@@ -235,13 +237,6 @@ export function createModelAuthAvailabilityResolver(
       baseUrl: ref.baseUrl ?? configuredModel?.baseUrl ?? configured?.baseUrl,
     };
   };
-  const providerBinding = (provider: string) =>
-    resolveProviderEntryApiKeyProfileReference({
-      cfg: params.cfg,
-      sourceConfig,
-      provider,
-      store,
-    });
   const envAuth = (provider: string) => {
     const normalized = normalizeProvider(provider);
     if (!envCache.has(normalized)) {
@@ -436,7 +431,7 @@ export function createModelAuthAvailabilityResolver(
     provider: string,
     target: AuthTarget,
     { providerConfig: configured, ref: apiKeyRef }: ReturnType<typeof providerInput>,
-    binding: ReturnType<typeof providerBinding>,
+    binding: ReturnType<typeof resolveProviderEntryApiKeyProfileReference>,
   ): AuthSourceEvaluation => {
     const withMode = (
       selectedAuthMode: string,
@@ -698,7 +693,12 @@ export function createModelAuthAvailabilityResolver(
     const { providerConfig: configured, ref: apiKeyRef } = input;
     const pinned = Boolean(target.pinnedProfileId);
     const configuredAuth = pinned ? undefined : configured?.auth;
-    const binding = pinned ? { kind: "none" as const } : providerBinding(provider);
+    const binding = pinned
+      ? { kind: "none" as const }
+      : resolveProviderEntryApiKeyProfileReference(
+          { cfg: params.cfg, sourceConfig, provider, store },
+          input,
+        );
     const markerUsable =
       binding.kind === "marker" &&
       hasUsableCustomProviderApiKey(params.cfg, provider, env, sourceConfig);

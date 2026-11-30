@@ -131,29 +131,35 @@ export function projectModelServiceTiers(
 }
 
 /** Keeps concrete route, auth, cost, and provider parameters out of public model rows. */
-export function buildPublicModelProjection(
-  entry: ModelCatalogEntry,
-  options: { includeDetails?: boolean } = {},
-): ModelChoice {
-  const contextWindow = resolvePositiveSafeInteger(entry.contextWindow);
-  const contextTokens = resolvePositiveSafeInteger(entry.contextTokens);
-  const family = normalizeModelFamily(entry.family);
-  return {
-    id: entry.id,
-    name: entry.name,
-    provider: entry.provider,
-    ...(entry.alias ? { alias: entry.alias } : {}),
-    ...(family ? { family } : {}),
-    ...(contextWindow ? { contextWindow } : {}),
-    ...(contextTokens ? { contextTokens } : {}),
-    ...(entry.baseUrl ? { local: isLocalBaseUrl(entry.baseUrl) } : {}),
-    ...(options.includeDetails && entry.input?.length ? { input: entry.input } : {}),
-    ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
-    ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
-    ...(typeof entry.reasoning === "boolean" ? { reasoning: entry.reasoning } : {}),
-    ...(typeof entry.compat?.supportsTools === "boolean"
-      ? { supportsTools: entry.compat.supportsTools }
-      : {}),
+export function createPublicModelProjection(options: { includeDetails?: boolean }) {
+  const endpoints = new Map<string, boolean>();
+  return (entry: ModelCatalogEntry): ModelChoice => {
+    const baseUrl = entry.baseUrl;
+    let local = baseUrl ? endpoints.get(baseUrl) : undefined;
+    if (baseUrl && local === undefined) {
+      local = isLocalBaseUrl(baseUrl);
+      endpoints.set(baseUrl, local);
+    }
+    const contextWindow = resolvePositiveSafeInteger(entry.contextWindow);
+    const contextTokens = resolvePositiveSafeInteger(entry.contextTokens);
+    const family = normalizeModelFamily(entry.family);
+    return {
+      id: entry.id,
+      name: entry.name,
+      provider: entry.provider,
+      ...(entry.alias ? { alias: entry.alias } : {}),
+      ...(family ? { family } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(contextTokens ? { contextTokens } : {}),
+      ...(local === undefined ? {} : { local }),
+      ...(options.includeDetails && entry.input?.length ? { input: entry.input } : {}),
+      ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
+      ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
+      ...(typeof entry.reasoning === "boolean" ? { reasoning: entry.reasoning } : {}),
+      ...(typeof entry.compat?.supportsTools === "boolean"
+        ? { supportsTools: entry.compat.supportsTools }
+        : {}),
+    };
   };
 }
 

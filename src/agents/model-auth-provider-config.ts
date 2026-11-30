@@ -137,6 +137,25 @@ export function resolveProviderConfigSecretInput(
   };
 }
 
+/** Only an immutable source capture can reuse the authored input across model rows. */
+export function createProviderConfigSecretInputLookup(
+  cfg: OpenClawConfig,
+  sourceConfig?: OpenClawConfig,
+) {
+  if (!sourceConfig) {
+    return (provider: string) => resolveProviderConfigSecretInput(cfg, provider);
+  }
+  const inputs = new Map<string, ReturnType<typeof resolveProviderConfigSecretInput>>();
+  return (provider: string) => {
+    let input = inputs.get(provider);
+    if (!input) {
+      input = resolveProviderConfigSecretInput(cfg, provider, sourceConfig);
+      inputs.set(provider, input);
+    }
+    return input;
+  };
+}
+
 /** Reads a literal or env-secret marker for a custom provider entry. */
 export function getCustomProviderApiKey(
   cfg: OpenClawConfig | undefined,
@@ -415,19 +434,18 @@ function canUseProfileAsProviderEntryApiKey(params: {
 }
 
 /** Classifies a provider entry apiKey as literal/profile/marker before resolving secrets. */
-export function resolveProviderEntryApiKeyProfileReference(params: {
-  markers?: PreparedApiKeyMarkers;
-  cfg?: OpenClawConfig;
-  sourceConfig?: OpenClawConfig;
-  authAliasLookupParams?: ProviderAuthAliasLookupParams;
-  provider: string;
-  store: AuthProfileStore;
-}): ProviderEntryApiKeyProfileReference {
-  const { providerConfig, ref } = resolveProviderConfigSecretInput(
-    params.cfg,
-    params.provider,
-    params.sourceConfig,
-  );
+export function resolveProviderEntryApiKeyProfileReference(
+  params: {
+    markers?: PreparedApiKeyMarkers;
+    cfg?: OpenClawConfig;
+    sourceConfig?: OpenClawConfig;
+    authAliasLookupParams?: ProviderAuthAliasLookupParams;
+    provider: string;
+    store: AuthProfileStore;
+  },
+  input = resolveProviderConfigSecretInput(params.cfg, params.provider, params.sourceConfig),
+): ProviderEntryApiKeyProfileReference {
+  const { providerConfig, ref } = input;
   if (ref) {
     return { kind: "none" };
   }
