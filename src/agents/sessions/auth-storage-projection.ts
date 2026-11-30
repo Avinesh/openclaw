@@ -3,11 +3,30 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { AuthStoragePersistenceError } from "./auth-storage-error.js";
 import type { AuthStorageData } from "./auth-storage-types.js";
 
+export type AuthStorageCatalogSnapshot = {
+  authStore: AuthProfileStore;
+  credentials: Readonly<AuthStorageData>;
+  env?: NodeJS.ProcessEnv;
+};
+
 /** Read the canonical account view without exposing the full profile store on the public SDK. */
 export const authStorageCatalogReaders = new WeakMap<
   object,
-  () => { authStore: AuthProfileStore; credentials: AuthStorageData } | undefined
+  {
+    env?: NodeJS.ProcessEnv;
+    read(): AuthStorageCatalogSnapshot | undefined;
+    reload?(): Promise<void>;
+  }
 >();
+
+export function collectStateOnlyAuthProfileIds(store: AuthProfileStore): string[] {
+  const referenced = new Set([
+    ...Object.values(store.order ?? {}).flat(),
+    ...Object.values(store.lastGood ?? {}),
+    ...Object.keys(store.usageStats ?? {}),
+  ]);
+  return [...referenced].filter((profileId) => !store.profiles[profileId]);
+}
 
 export function materializeAuthStorageStore(
   store: AuthProfileStore,

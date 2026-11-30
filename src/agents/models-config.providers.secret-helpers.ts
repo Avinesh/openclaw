@@ -12,6 +12,7 @@ import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/ty
 import { resolveEnvApiKey, type EnvApiKeyLookupOptions } from "./model-auth-env.js";
 import {
   isNonSecretApiKeyMarker,
+  matchesNonSecretApiKeyMarker,
   type PreparedApiKeyMarkers,
   resolveEnvSecretRefHeaderValueMarker,
 } from "./model-auth-markers.js";
@@ -63,7 +64,7 @@ export function toDiscoveryApiKey(
   markers?: PreparedApiKeyMarkers,
 ): string | undefined {
   const trimmed = normalizeOptionalString(value);
-  if (!trimmed || isNonSecretApiKeyMarker(trimmed, { prepared: markers })) {
+  if (!trimmed || matchesNonSecretApiKeyMarker(trimmed, markers)) {
     return undefined;
   }
   return trimmed;

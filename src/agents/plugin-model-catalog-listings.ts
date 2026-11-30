@@ -1,9 +1,19 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
+import type { PersistedPluginModelCatalog } from "./plugin-model-catalog-read.types.js";
 import {
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
   stripPluginModelCatalogCredentials,
 } from "./plugin-model-catalog-repair.js";
+
+/** A discovery result, never reconstructed from a persisted or caller-supplied record. */
+export class LivePluginModelCatalog implements PersistedPluginModelCatalog {
+  constructor(
+    readonly pluginId: string,
+    readonly contents: string,
+    readonly liveProviderIds: readonly string[],
+  ) {}
+}
 
 /** Merge only the provider listings this acquisition observed. The other bindings stay unchanged. */
 export function mergePluginModelCatalogListings(

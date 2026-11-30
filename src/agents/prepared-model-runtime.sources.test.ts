@@ -45,6 +45,7 @@ import {
 import * as inboundRegistry from "./prepared-model-runtime.inbound-registry.js";
 import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
+import { createCapturedAuthStorage } from "./sessions/auth-storage-captured.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
 import {
@@ -152,7 +153,7 @@ function persistedFixture(configuredSource = true) {
   const account = catalogAuth("synthetic-key", providerId);
   facts.authStore = account.authStore;
   facts.credentials = account.credentials;
-  facts.templateAuthStorage = AuthStorage.inMemory(facts.credentials);
+  facts.templateAuthStorage = createCapturedAuthStorage(facts);
   facts.configuredGeneratedCatalogPluginIds = [pluginId];
   const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
   createCurrentOpenClawAgentDatabaseFixtures(path.join(agentDir, "template.sqlite"), [

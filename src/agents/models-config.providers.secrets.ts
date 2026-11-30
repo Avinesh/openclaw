@@ -22,8 +22,8 @@ import { resolveAuthProfileEligibility, resolveAuthProfileOrder } from "./auth-p
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveProviderEnvAuthLookupMaps } from "./model-auth-env-vars.js";
 import {
-  isKnownEnvApiKeyMarker,
-  isNonSecretApiKeyMarker,
+  matchesEnvApiKeyMarker,
+  matchesNonSecretApiKeyMarker,
   resolveOAuthApiKeyMarker,
   preparedApiKeyMarkers,
 } from "./model-auth-markers.js";
@@ -363,7 +363,7 @@ export function createCatalogAuthResolver(
     if (
       configured.ref ||
       (typeof configured.providerConfig?.apiKey === "string" &&
-        isKnownEnvApiKeyMarker(configured.providerConfig.apiKey, prepared?.markers)) ||
+        matchesEnvApiKeyMarker(configured.providerConfig.apiKey, prepared?.markers)) ||
       shouldPreferExplicitConfigApiKeyAuth(config, authProvider)
     ) {
       // Discovery must describe the configured credential that execution selects,
@@ -564,7 +564,7 @@ function resolveConfigBackedProviderAuth(
     // Synthetic plugin auth can prove configured availability, but non-marker
     // values must not be written back as raw generated config secrets.
     return {
-      apiKey: isNonSecretApiKeyMarker(apiKey, { prepared: params.prepared?.markers })
+      apiKey: matchesNonSecretApiKeyMarker(apiKey, params.prepared?.markers)
         ? apiKey
         : resolveNonEnvSecretRefApiKeyMarker("file"),
       discoveryApiKey: toDiscoveryApiKey(apiKey, params.prepared?.markers),
@@ -594,7 +594,7 @@ function resolveConfigBackedProviderAuth(
     return undefined;
   }
   const discoveryValue =
-    configuredApiKeyRef || isKnownEnvApiKeyMarker(configuredApiKey, params.prepared?.markers)
+    configuredApiKeyRef || matchesEnvApiKeyMarker(configuredApiKey, params.prepared?.markers)
       ? params.env?.[configuredApiKey]?.trim()
       : configuredApiKey;
   if (!discoveryValue) {

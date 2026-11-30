@@ -49,6 +49,7 @@ import {
 } from "./models-config.providers.source-managed.js";
 import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
 import { projectPluginModelCatalogProvider } from "./plugin-model-catalog-inventory.js";
+import { LivePluginModelCatalog } from "./plugin-model-catalog-listings.js";
 import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
@@ -237,7 +238,7 @@ type ModelsJsonPlan = (
       /** Registry rejection reasons for providers omitted from this plan. */
       skippedProviders?: string[];
     }
-) & { livePluginCatalogs?: readonly PersistedPluginModelCatalog[] };
+) & { livePluginCatalogs?: readonly LivePluginModelCatalog[] };
 
 /** Resolves providers for models.json. */
 async function resolveProvidersForModelsJson(params: {
@@ -468,7 +469,7 @@ export async function planOpenClawModelsJson(params: {
     pluginProviders.set(pluginId, pluginCatalog);
   }
   const pluginCatalogWrites: Record<string, string> = {};
-  const livePluginCatalogs: PersistedPluginModelCatalog[] = [];
+  const livePluginCatalogs: LivePluginModelCatalog[] = [];
   for (const [pluginId, discovered] of pluginProviders) {
     const manifest = context.pluginMetadataSnapshot?.manifestRegistry.plugins.find(
       (plugin) => plugin.id === pluginId,
@@ -504,13 +505,15 @@ export async function planOpenClawModelsJson(params: {
       ...envelope,
       providers: savedProviders,
     });
-    livePluginCatalogs.push({
-      pluginId,
-      contents: JSON.stringify({ ...envelope, providers: discovered }, (key, value: unknown) =>
-        key === "apiKey" || key === "headers" || key === "request" ? undefined : value,
+    livePluginCatalogs.push(
+      new LivePluginModelCatalog(
+        pluginId,
+        JSON.stringify({ ...envelope, providers: discovered }, (key, value: unknown) =>
+          key === "apiKey" || key === "headers" || key === "request" ? undefined : value,
+        ),
+        Object.keys(discovered),
       ),
-      liveProviderIds: Object.keys(discovered),
-    });
+    );
   }
   if (!hasProviders) {
     return { action: "skip", pluginCatalogWrites, livePluginCatalogs };

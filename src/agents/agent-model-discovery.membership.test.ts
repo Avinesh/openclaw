@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { discoverModelsFromCapturedSources } from "./agent-model-discovery.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
+import { createCapturedAuthStorage } from "./sessions/auth-storage-captured.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import {
   boundCatalog,
@@ -46,16 +47,17 @@ it("admits only this account's saved listing or this discovery's live rows", () 
   const pluginCatalogs = [
     boundCatalog("fixture", owner, generatedProvider, { ...facts, metadata: deferredMetadata }),
   ];
-  const registry = readCatalog({ ...facts, pluginCatalogs });
+  const storage = createCapturedAuthStorage(facts);
+  const registry = readCatalog({ config: facts.config, pluginCatalogs }, storage);
   expect(registry.find("fixture", "retained-model")).toMatchObject({
     name: "Generated model",
     contextWindow: 65536,
   });
 
   expect(
-    readCatalog({ ...facts, config: configured("other-configured-key"), pluginCatalogs }).getAll(),
+    readCatalog({ config: configured("other-configured-key"), pluginCatalogs }, storage).getAll(),
   ).toEqual([]);
-  expect(readCatalog(facts).getAll()).toEqual([]);
+  expect(readCatalog({ config: facts.config }, storage).getAll()).toEqual([]);
   const live = { pluginCatalogs: [capturedCatalog(owner, providers, ["fixture"])] };
   expect(readCatalog(live).getAll()).toEqual([]);
   const current = AuthStorage.inMemory({

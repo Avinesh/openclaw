@@ -1,7 +1,5 @@
 import {
   resolveThinkingDefaultForModel,
-  resolveThinkingDefaultFromProfile,
-  type resolveThinkingProfile,
   resolveThinkingSelectionForModel,
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
@@ -106,19 +104,10 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   );
 }
 
-export function resolveThinkingDefaultCore(
-  params: ThinkingDefaultParams,
-  matchingProfile?: {
-    profile: ReturnType<typeof resolveThinkingProfile>;
-    candidate: ReturnType<ThinkingCatalogResolver>;
-  },
-): ThinkLevel {
+export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): ThinkLevel {
   const configured = resolveConfiguredThinkingDefaultCore(params);
   if (configured) {
     return configured;
-  }
-  if (matchingProfile) {
-    return resolveThinkingDefaultFromProfile(matchingProfile.profile, matchingProfile.candidate);
   }
   return resolveThinkingDefaultForModel({
     provider: params.provider,

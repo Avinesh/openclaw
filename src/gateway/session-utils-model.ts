@@ -24,7 +24,10 @@ import {
   resolveConfiguredModelRef,
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
-import { resolveThinkingDefaultCore } from "../agents/model-thinking-default-core.js";
+import {
+  resolveConfiguredThinkingDefaultCore,
+  resolveThinkingDefaultCore,
+} from "../agents/model-thinking-default-core.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../agents/prepared-model-catalog-owner.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
@@ -34,6 +37,7 @@ import {
 import {
   normalizeThinkLevel,
   resolveSupportedThinkingLevelFromProfile,
+  resolveThinkingDefaultFromProfile,
   resolveThinkingProfile,
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
@@ -164,10 +168,10 @@ function resolveGatewayModelThinkingFacts(
       thinkingPolicyProvider === params.provider &&
       (params.configuredReasoning === undefined ||
         params.configuredReasoning === (candidate.configuredReasoning ?? candidate.reasoning));
-    const defaultLevel = resolveThinkingDefaultCore(
-      { ...params, catalog: params.modelCatalog, agentRuntime },
-      sameProfile ? { profile: thinkingProfile, candidate } : undefined,
-    );
+    const defaultLevel = sameProfile
+      ? (resolveConfiguredThinkingDefaultCore(params) ??
+        resolveThinkingDefaultFromProfile(thinkingProfile, candidate))
+      : resolveThinkingDefaultCore({ ...params, catalog: params.modelCatalog, agentRuntime });
     const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
     // A harness-only Ultra choice must not invent an unsupported Off default.
     // An explicit Ultra default remains valid even without native effort controls.

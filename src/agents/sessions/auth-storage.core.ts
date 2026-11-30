@@ -62,6 +62,7 @@ import {
   applyAuthStorageData,
   assertAuthStorageSecretRefsMaterialized,
   authStorageCatalogReaders,
+  collectStateOnlyAuthProfileIds,
   materializeAuthStorageStore,
   projectAuthoritativeAuthStorageData,
 } from "./auth-storage-projection.js";
@@ -109,15 +110,6 @@ type StorageBackend = Omit<AuthStorageBackend, "withLockAsync"> & {
 function parseStorageData(content: string | undefined): AuthStorageData {
   // SAFETY: Custom backends must supply serialized AuthStorageData; this legacy contract is unchecked.
   return content ? (JSON.parse(content) as AuthStorageData) : {};
-}
-
-function collectStateOnlyAuthProfileIds(store: AuthProfileStore): string[] {
-  const referenced = new Set([
-    ...Object.values(store.order ?? {}).flat(),
-    ...Object.values(store.lastGood ?? {}),
-    ...Object.keys(store.usageStats ?? {}),
-  ]);
-  return [...referenced].filter((profileId) => !store.profiles[profileId]);
 }
 
 function loadSqliteAuthStorageStore(
@@ -334,11 +326,13 @@ export class AuthStorage {
   ) {
     this.storage = storage;
     if (storage instanceof SqliteAuthStorageBackend) {
-      authStorageCatalogReaders.set(this, () =>
-        this.getCanonicalLoadError()
-          ? undefined
-          : { authStore: storage.catalogStore, credentials: this.getAll() },
-      );
+      authStorageCatalogReaders.set(this, {
+        read: () =>
+          this.getCanonicalLoadError()
+            ? undefined
+            : { authStore: storage.catalogStore, credentials: this.getAll() },
+        reload: () => this.reloadAsync(),
+      });
     }
     if (data) {
       this.setData(data);

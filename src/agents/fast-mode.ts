@@ -33,16 +33,25 @@ type FastModeState = {
   fastAutoOnSeconds: number;
 };
 
-type FastModeParams = {
+export function resolveFastModeState(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
   /** Undefined before a model is chosen; session, agent and global settings still apply. */
   model: string | undefined;
   agentId?: string;
   sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
-};
+}): FastModeState {
+  const sources = fastModeParamSources(params);
+  return {
+    ...resolveFastModeSelection(params, sources),
+    fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({
+      ...params,
+      modelParamSources: [sources.agentModelParams, sources.modelParams],
+    }),
+  };
+}
 
-function fastModeParamSources(params: FastModeParams) {
+function fastModeParamSources(params: Parameters<typeof resolveFastModeState>[0]) {
   return resolveModelExtraParamSources({
     config: params.cfg,
     provider: params.provider,
@@ -52,7 +61,7 @@ function fastModeParamSources(params: FastModeParams) {
 }
 
 export function resolveFastModeSelection(
-  params: FastModeParams,
+  params: Parameters<typeof resolveFastModeState>[0],
   sources = fastModeParamSources(params),
 ) {
   const { defaultParams, modelParams, agentModelParams, agentParams } = sources;
@@ -97,16 +106,5 @@ export function resolveFastModeSelection(
     requestMode,
     enabled: mode === "auto" || mode === true || mode === "ultrafast",
     source: mode === undefined ? ("default" as const) : source,
-  };
-}
-
-export function resolveFastModeState(params: FastModeParams): FastModeState {
-  const sources = fastModeParamSources(params);
-  return {
-    ...resolveFastModeSelection(params, sources),
-    fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({
-      ...params,
-      modelParamSources: [sources.agentModelParams, sources.modelParams],
-    }),
   };
 }

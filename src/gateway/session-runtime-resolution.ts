@@ -65,9 +65,12 @@ export function createRuntimePlacementProjection(registry?: PluginRegistry) {
 export function createSessionRuntimeResolution(cfg: OpenClawConfig) {
   const metadata = new Map<string, ReturnType<typeof resolveCurrentSessionAgentRuntimeMetadata>>();
   const effective = new Map<string, string>();
+  const projectPlacement = createRuntimePlacementProjection();
   const contexts = new Map<string, ReturnType<typeof resolveModelContextTokenProjection>>();
   return {
-    placement: createRuntimePlacementProjection(),
+    placement(this: void, runtime: Parameters<typeof projectWorkerPlacementAgentRuntime>[0]) {
+      return projectPlacement(runtime);
+    },
     context(
       this: void,
       params: Pick<

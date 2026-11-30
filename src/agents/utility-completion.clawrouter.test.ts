@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,6 +14,7 @@ import {
 } from "../plugins/provider-discovery.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildPreparedModelCatalogSnapshot } from "./model-catalog.js";
+import { LivePluginModelCatalog } from "./plugin-model-catalog-listings.js";
 import { stripPluginModelCatalogCredentials } from "./plugin-model-catalog-repair.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
@@ -34,6 +36,8 @@ const modelId = "openai/gpt-6-luna";
 const chatModelId = "openai/gpt-6.1-sol";
 const chatRow = { id: chatModelId, upstream: "gpt-6.1-sol", capabilities: ["llm.chat"] };
 const baseUrl = "https://clawrouter.openclaw.ai/v1";
+const catalogBytes = (providers: Record<string, unknown>) =>
+  JSON.stringify({ generatedBy: "openclaw-plugin-model-catalog-v1", providers });
 const unsupported = {
   name: "FailoverError",
   message: "This model doesn't support chat; pick another model.",
@@ -204,10 +208,7 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
       });
       const retained = capture(cfg, {
         pluginId: "clawrouter",
-        contents: JSON.stringify({
-          generatedBy: "openclaw-plugin-model-catalog-v1",
-          providers: { clawrouter: { ...routeConfig, models: [legacyModel] } },
-        }),
+        contents: catalogBytes({ clawrouter: { ...routeConfig, models: [legacyModel] } }),
       });
       expect(retained.createStores().modelRegistry.find("clawrouter", modelId)).toBeUndefined();
       await expect(prepare(retained)).rejects.toMatchObject(unsupported);
@@ -250,20 +251,14 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
         });
         const discovered = normalizePluginDiscoveryResult({ provider, result });
         expect(discovered.clawrouter?.models).toHaveLength(key === "synthetic-granted" ? 2 : 0);
-        const contents = stripPluginModelCatalogCredentials(
-          JSON.stringify({
-            generatedBy: "openclaw-plugin-model-catalog-v1",
-            providers: discovered,
-          }),
+        const contents = expectDefined(
+          stripPluginModelCatalogCredentials(catalogBytes(discovered)),
+          "generated fixture catalog",
         );
-        if (contents === null) {
-          throw new Error("Invalid generated fixture catalog");
-        }
-        const runtime = capture(config, {
-          pluginId: "clawrouter",
-          contents,
-          liveProviderIds: ["clawrouter"],
-        });
+        const runtime = capture(
+          config,
+          new LivePluginModelCatalog("clawrouter", contents, ["clawrouter"]),
+        );
         const captured = runtime.modelCatalog;
         const refreshed = await buildPreparedModelCatalogSnapshot({
           config,

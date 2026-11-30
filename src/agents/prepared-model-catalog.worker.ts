@@ -9,7 +9,6 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
-import type { Model } from "../llm/types.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import {
   decodeRemoteModelCatalogWorkerBytes,
@@ -27,6 +26,7 @@ import { planRuntimePluginDiscovery } from "../plugins/provider-discovery.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
+import { groupPluginRecords } from "../plugins/record-groups.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -65,6 +65,7 @@ import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { createProviderAuthResolver } from "./models-config.providers.secrets.runtime.js";
+import { LivePluginModelCatalog } from "./plugin-model-catalog-listings.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
@@ -313,14 +314,18 @@ async function runCatalogRequest(
     const { prepareAgentCatalogSource } =
       await import("./prepared-model-runtime.scoped-catalog.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
-    const { AuthStorage } = await import("./sessions/auth-storage.core.js");
+    const { createCapturedAuthStorage } = await import("./sessions/auth-storage-captured.js");
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
     const exactAgentFacts = {
       ...value.catalogFacts,
       authStore,
       input: value.input,
       env: value.input.env,
-      templateAuthStorage: AuthStorage.inMemory(credentials),
+      templateAuthStorage: createCapturedAuthStorage({
+        authStore,
+        credentials,
+        env: value.input.env,
+      }),
       credentials,
       providerIds: request.providerIds
         ? [...new Set(request.providerIds)].toSorted((a, b) => a.localeCompare(b))
@@ -478,18 +483,13 @@ async function runCatalogRequest(
       ),
       ...credentials,
     };
-    const runtimeModels = new Map<string, Model[]>();
-    const { catalogModels } = facts;
-    for (const model of catalogModels) {
-      const provider = normalizeProviderId(model.provider);
-      const models = runtimeModels.get(provider) ?? [];
-      models.push(model);
-      runtimeModels.set(provider, models);
-    }
+    const runtimeModels = groupPluginRecords(facts.catalogModels, (model) =>
+      normalizeProviderId(model.provider),
+    );
     // Saved catalogs seed the template registry. Every provider this plan saves publishes its
     // live rows, so an accepted empty listing withdraws the saved ones.
-    const plannedProviders = source.pluginCatalogs.flatMap(
-      ({ liveProviderIds }) => liveProviderIds ?? [],
+    const plannedProviders = source.pluginCatalogs.flatMap((catalog) =>
+      catalog instanceof LivePluginModelCatalog ? catalog.liveProviderIds : [],
     );
     for (const provider of [
       ...(facts.modelCatalog.providerOutcomes ?? []).map((outcome) => outcome.provider),

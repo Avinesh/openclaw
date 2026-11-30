@@ -13,6 +13,7 @@ import {
 } from "../auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js";
+import { LivePluginModelCatalog } from "../plugin-model-catalog-listings.js";
 import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
@@ -83,12 +84,9 @@ export const generatedCatalog = (
   listingFingerprints,
 });
 
-export function capturedCatalog(
-  pluginId: string,
-  providers: Providers,
-  liveProviderIds?: string[],
-) {
-  return { pluginId, contents: JSON.stringify(generatedCatalog(providers)), liveProviderIds };
+export function capturedCatalog(pluginId: string, providers: Providers, liveIds?: string[]) {
+  const contents = JSON.stringify(generatedCatalog(providers));
+  return liveIds ? new LivePluginModelCatalog(pluginId, contents, liveIds) : { pluginId, contents };
 }
 
 export function boundCatalog(

@@ -604,9 +604,6 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
         oauthProviders,
         modelRegistry: discoverModelsFromCapturedSources(facts.templateAuthStorage, {
           config: facts.input.config,
-          env: facts.env,
-          authStore: facts.authStore,
-          credentials: facts.credentials,
           includePluginCatalogs: true,
           modelsJsonContents,
           pluginCatalogs,

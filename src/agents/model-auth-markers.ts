@@ -98,7 +98,11 @@ function isAwsSdkAuthMarker(value: string): boolean {
 }
 
 /** Return true for recognized env-var API-key placeholders, excluding AWS SDK markers. */
-export function isKnownEnvApiKeyMarker(value: string, prepared?: PreparedApiKeyMarkers): boolean {
+export function isKnownEnvApiKeyMarker(value: string): boolean {
+  return matchesEnvApiKeyMarker(value);
+}
+
+export function matchesEnvApiKeyMarker(value: string, prepared?: PreparedApiKeyMarkers): boolean {
   const trimmed = value.trim();
   return (
     (prepared?.envNames ?? listKnownEnvApiKeyMarkers()).has(trimmed) && !isAwsSdkAuthMarker(trimmed)
@@ -131,7 +135,15 @@ export function isSecretRefHeaderValueMarker(value: string): boolean {
 /** Return true for persisted non-secret placeholders that should not be treated as real keys. */
 export function isNonSecretApiKeyMarker(
   value: string,
-  opts?: { includeEnvVarName?: boolean; prepared?: PreparedApiKeyMarkers },
+  opts?: { includeEnvVarName?: boolean },
+): boolean {
+  return matchesNonSecretApiKeyMarker(value, undefined, opts?.includeEnvVarName);
+}
+
+export function matchesNonSecretApiKeyMarker(
+  value: string,
+  prepared?: PreparedApiKeyMarkers,
+  includeEnvVarName = true,
 ): boolean {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -139,18 +151,18 @@ export function isNonSecretApiKeyMarker(
   }
   const isKnownMarker =
     isOAuthApiKeyMarker(trimmed) ||
-    (opts?.prepared?.nonSecret ?? listKnownNonSecretApiKeyMarkers()).includes(trimmed) ||
+    (prepared?.nonSecret ?? listKnownNonSecretApiKeyMarkers()).includes(trimmed) ||
     isAwsSdkAuthMarker(trimmed) ||
     isSecretRefHeaderValueMarker(trimmed);
   if (isKnownMarker) {
     return true;
   }
-  if (opts?.includeEnvVarName === false) {
+  if (includeEnvVarName === false) {
     return false;
   }
   // Do not treat arbitrary ALL_CAPS values as markers; only recognize the
   // known env-var markers we intentionally persist for compatibility.
-  return (opts?.prepared?.envNames ?? listKnownEnvApiKeyMarkers()).has(trimmed);
+  return (prepared?.envNames ?? listKnownEnvApiKeyMarkers()).has(trimmed);
 }
 
 /** Explicit no-auth is terminal before any credential lookup or plugin preparation. */

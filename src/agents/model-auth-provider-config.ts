@@ -36,8 +36,9 @@ import { readInlineProviderApiKeyUsage } from "./auth-profiles/usage-state.js";
 import { resolveEnvApiKey, type EnvApiKeyResult } from "./model-auth-env.js";
 import {
   CUSTOM_LOCAL_AUTH_MARKER,
-  isKnownEnvApiKeyMarker,
   isNonSecretApiKeyMarker,
+  matchesEnvApiKeyMarker,
+  matchesNonSecretApiKeyMarker,
   SECRETREF_ENV_HEADER_MARKER_PREFIX,
   type PreparedApiKeyMarkers,
 } from "./model-auth-markers.js";
@@ -225,10 +226,10 @@ export function resolveUsableCustomProviderApiKey(params: {
   if (!customKey) {
     return null;
   }
-  if (!isNonSecretApiKeyMarker(customKey, { prepared: params.markers })) {
+  if (!matchesNonSecretApiKeyMarker(customKey, params.markers)) {
     return { apiKey: customKey, source: "models.json" };
   }
-  if (isKnownEnvApiKeyMarker(customKey, params.markers)) {
+  if (matchesEnvApiKeyMarker(customKey, params.markers)) {
     const envValue = normalizeOptionalSecretInput((params.env ?? process.env)[customKey]);
     if (!envValue) {
       return null;
@@ -453,10 +454,10 @@ export function resolveProviderEntryApiKeyProfileReference(
   if (!perEntryRawKey) {
     return { kind: "none" };
   }
-  if (isNonSecretApiKeyMarker(perEntryRawKey, { prepared: params.markers })) {
+  if (matchesNonSecretApiKeyMarker(perEntryRawKey, params.markers)) {
     return {
       kind: "marker",
-      evidence: isKnownEnvApiKeyMarker(perEntryRawKey, params.markers)
+      evidence: matchesEnvApiKeyMarker(perEntryRawKey, params.markers)
         ? "environment"
         : "synthetic",
     };

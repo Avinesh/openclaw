@@ -10,7 +10,6 @@ import { canAccess } from "../../infra/path-existence.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
-import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
@@ -18,16 +17,12 @@ import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
 import { filterGeneratedPluginModelCatalogProviders } from "../plugin-model-catalog.js";
-import { authStorageCatalogReaders } from "./auth-storage-projection.js";
-import type { AuthStorageData } from "./auth-storage-types.js";
+import {
+  authStorageCatalogReaders,
+  type AuthStorageCatalogSnapshot,
+} from "./auth-storage-projection.js";
 import type { AuthStorage } from "./auth-storage.core.js";
 import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
-
-export type ModelRegistryCatalogAuth = {
-  authStore?: AuthProfileStore;
-  credentials?: Readonly<AuthStorageData>;
-  env?: NodeJS.ProcessEnv;
-};
 
 export type RegistryProviderSources = Record<
   string,
@@ -99,33 +94,10 @@ function mergeCompat(
   return merged;
 }
 
-export async function readDiskCatalogs(
-  authStorage: AuthStorage,
-  modelsJsonPath: string,
-  options: Parameters<typeof readModelRegistryPluginCatalogs>[1] & ModelRegistryCatalogAuth,
-) {
-  const result = await readModelRegistryPluginCatalogs(modelsJsonPath, options);
-  if (result.catalogs.length && !options.authStore && authStorageCatalogReaders.has(authStorage)) {
-    // The disk catalog can outlive an account change through another SDK instance.
-    await authStorage.reloadAsync();
-  }
-  return result;
-}
-
-export function resolveRegistryCatalogAuth(
-  captured: ModelRegistryCatalogAuth,
-  authStorage: AuthStorage,
-  pluginCatalogs: readonly PersistedPluginModelCatalog[],
-): ModelRegistryCatalogAuth {
-  // Prepared runtimes supply their generation directly; SDK callers supply the canonical AuthStorage.
-  return !captured.authStore && pluginCatalogs.length
-    ? { ...captured, ...authStorageCatalogReaders.get(authStorage)?.() }
-    : captured;
-}
-
 export async function readModelRegistryPluginCatalogs(
+  authStorage: AuthStorage,
   modelsJsonPath: string,
-  options: { config?: OpenClawConfig; modelsJsonContents?: string | null; env?: NodeJS.ProcessEnv },
+  options: { config?: OpenClawConfig; modelsJsonContents?: string | null },
 ): Promise<{ catalogs: readonly PersistedPluginModelCatalog[]; error?: string }> {
   if (
     options.config?.models?.mode === "replace" ||
@@ -134,20 +106,25 @@ export async function readModelRegistryPluginCatalogs(
   ) {
     return { catalogs: [] };
   }
+  const reader = authStorageCatalogReaders.get(authStorage);
+  let catalogs: PersistedPluginModelCatalog[];
   try {
-    return {
-      catalogs: await loadPersistedPluginModelCatalogs(
-        dirname(modelsJsonPath),
-        undefined,
-        options.env,
-      ),
-    };
+    catalogs = await loadPersistedPluginModelCatalogs(
+      dirname(modelsJsonPath),
+      undefined,
+      reader?.env,
+    );
   } catch (error) {
     return {
       catalogs: [],
       error: `Failed to load generated plugin model catalogs: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+  // The disk catalog can outlive an account change through another SDK instance.
+  if (catalogs.length && reader?.reload) {
+    await reader.reload();
+  }
+  return { catalogs };
 }
 
 export interface ProviderRequestConfig {
@@ -247,7 +224,7 @@ export function readGeneratedPluginModelCatalogProviders<
   },
 >(
   params: Parameters<typeof filterGeneratedPluginModelCatalogProviders<T>>[0] &
-    ModelRegistryCatalogAuth & {
+    Partial<AuthStorageCatalogSnapshot> & {
       liveProviderIds?: readonly string[];
       hasAuth: (provider: string) => boolean;
     },

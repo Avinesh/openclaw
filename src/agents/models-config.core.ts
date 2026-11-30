@@ -39,7 +39,10 @@ import {
   withPluginModelCatalogAuthObservations,
 } from "./plugin-model-catalog-auth.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
-import { mergePluginModelCatalogListings } from "./plugin-model-catalog-listings.js";
+import {
+  LivePluginModelCatalog,
+  mergePluginModelCatalogListings,
+} from "./plugin-model-catalog-listings.js";
 import { repairPluginModelCatalogTransportMetadata } from "./plugin-model-catalog-repair.js";
 import {
   decodePluginModelCatalogRelativePathPluginId,
@@ -260,11 +263,16 @@ function projectPlannedCatalogs(
   const byPlugin = new Map(existing.map((saved) => [saved.pluginId, saved]));
   for (const live of fresh) {
     const saved = byPlugin.get(live.pluginId);
+    if (!saved) {
+      byPlugin.set(live.pluginId, live);
+      continue;
+    }
+    const contents = mergePluginModelCatalogListings(saved.contents, live.contents);
     byPlugin.set(
       live.pluginId,
-      saved
-        ? { ...live, contents: mergePluginModelCatalogListings(saved.contents, live.contents) }
-        : live,
+      live instanceof LivePluginModelCatalog
+        ? new LivePluginModelCatalog(live.pluginId, contents, live.liveProviderIds)
+        : { pluginId: live.pluginId, contents },
     );
   }
   return [...byPlugin.values()];

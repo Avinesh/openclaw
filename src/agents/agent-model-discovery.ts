@@ -13,13 +13,14 @@ import type {
   PluginModelCatalogMetadataSnapshot,
   PersistedPluginModelCatalog,
 } from "./plugin-model-catalog.js";
-import { AuthStorage } from "./sessions/auth-storage.core.js";
-import type { ModelRegistryCatalogAuth } from "./sessions/model-registry-sources.js";
+import { createCapturedAuthStorage } from "./sessions/auth-storage-captured.js";
+import { authStorageCatalogReaders } from "./sessions/auth-storage-projection.js";
+import type { AuthStorage } from "./sessions/auth-storage.core.js";
 import { ModelRegistry } from "./sessions/model-registry.core.js";
 
 const CAPTURED_MODELS_JSON_SOURCE_PATH = "captured:models.json";
 
-type DiscoverModelsOptions = ModelRegistryCatalogAuth & {
+type DiscoverModelsOptions = {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
@@ -39,9 +40,9 @@ type DiscoverCapturedModelsOptions = Omit<
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
 };
 
-function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
+function prepareModelRegistryOptions(authStorage: AuthStorage, options?: DiscoverModelsOptions) {
   const pluginMetadataSnapshot = resolveModelPluginMetadataSnapshot({
-    env: options?.env,
+    env: authStorageCatalogReaders.get(authStorage)?.env,
     ...(options?.config ? { config: options.config } : {}),
     ...(options?.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: options.pluginMetadataSnapshot }
@@ -51,9 +52,6 @@ function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
   });
   return {
     config: options?.config,
-    env: options?.env,
-    authStore: options?.authStore,
-    credentials: options?.credentials,
     ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
     ...(options?.includePluginCatalogs !== undefined
       ? { includePluginCatalogs: options.includePluginCatalogs }
@@ -130,7 +128,14 @@ export async function discoverAuthStorageFacts(
     options?.skipCredentials === true
       ? { store: { version: 1, profiles: {} }, credentials: {} }
       : await resolveAgentDiscoveryAuthFacts(agentDir, options);
-  return { ...facts, authStorage: AuthStorage.inMemory(facts.credentials) };
+  return {
+    ...facts,
+    authStorage: createCapturedAuthStorage({
+      authStore: facts.store,
+      credentials: facts.credentials,
+      env: options?.env,
+    }),
+  };
 }
 
 /** Discover persisted catalogs off the Gateway thread before publishing normalized models. */
@@ -142,7 +147,7 @@ export async function discoverModelsAsync(
   const registry = await ModelRegistry.createAsync(
     authStorage,
     path.join(agentDir, "models.json"),
-    prepareModelRegistryOptions(options),
+    prepareModelRegistryOptions(authStorage, options),
   );
   return normalizeOpenClawModelRegistry(registry, agentDir, options);
 }
@@ -158,7 +163,10 @@ export function discoverModelsFromCapturedSources(
   const registry = ModelRegistry.fromCapturedSources(
     authStorage,
     CAPTURED_MODELS_JSON_SOURCE_PATH,
-    { ...prepareModelRegistryOptions(options), pluginCatalogs: options.pluginCatalogs },
+    {
+      ...prepareModelRegistryOptions(authStorage, options),
+      pluginCatalogs: options.pluginCatalogs,
+    },
   );
   return normalizeOpenClawModelRegistry(registry, undefined, {
     ...options,
