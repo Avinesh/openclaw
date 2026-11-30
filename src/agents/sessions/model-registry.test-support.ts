@@ -54,7 +54,10 @@ export function useModelsFileFixture() {
 export function pluginOwnerSnapshot(
   provider: string,
   pluginId = provider,
-  manifest: Pick<PluginManifestRecord, "activation" | "providerEndpoints" | "modelCatalog"> = {},
+  manifest: Pick<
+    PluginManifestRecord,
+    "activation" | "providerEndpoints" | "modelCatalog" | "setup"
+  > = {},
 ) {
   return createPluginMetadataSnapshotFixture({
     plugins: [{ id: pluginId, providers: [provider], ...manifest }],

@@ -2,6 +2,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { oauth, providerConfig } from "../../agents/model-catalog-fixtures.test-support.js";
 import { runProviderCatalog } from "../../plugins/provider-discovery.js";
 import {
   registerProviderPlugins as registerProviders,
@@ -48,13 +49,6 @@ function installCatalogFetch(ids: string[]) {
     );
   });
   afterEach(() => vi.unstubAllGlobals());
-}
-
-function providerConfig(
-  id: string,
-  config: NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string],
-): OpenClawConfig {
-  return { models: { providers: { [id]: config } } };
 }
 
 type ProviderCatalogParams = Parameters<typeof runProviderCatalog>[0];
@@ -263,31 +257,57 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
       });
     });
 
-    it("keeps env-token base URL resolution provider-owned", async () => {
-      vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [] }));
-      resolveCopilotRuntimeAuthMock.mockResolvedValueOnce({
-        apiKey: "copilot-api-token",
-        source: "validated:https://api.github.com/copilot_internal/user",
-        baseUrl: "https://copilot-proxy.example.com",
-      });
-
-      await expect(
-        runCatalog({
-          provider: getProvider("github-copilot"),
-          env: { COPILOT_GITHUB_TOKEN: "github-env-token" },
-        }),
-      ).resolves.toEqual({
-        provider: {
-          baseUrl: "https://copilot-proxy.example.com",
-          models: [],
-        },
-        outcomes: [{ provider: "github-copilot", status: "ready" }],
-      });
-      expect(resolveCopilotRuntimeAuthMock.mock.calls.at(0)?.[0]).toMatchObject({
-        githubToken: "github-env-token",
-        env: { COPILOT_GITHUB_TOKEN: "github-env-token" },
-      });
-    });
+    it.each(["profile", "env"])(
+      "observes the %s source token, not the exchanged catalog bearer",
+      async (source) => {
+        const { runObservedProviderCatalog } =
+          await import("../../agents/models-config.providers.catalog-context.js");
+        const id = "github-copilot";
+        const profile = oauth(id, Date.now() + 3_600_000);
+        const profileId = source === "profile" ? id + ":github" : undefined;
+        if (profileId) {
+          setProfile(profileId, profile);
+        }
+        const githubToken = profileId ? profile.refresh : "github-env-token";
+        const env = profileId
+          ? { COPILOT_GITHUB_DOMAIN: "lab.ghe.com" }
+          : { COPILOT_GITHUB_TOKEN: githubToken };
+        const baseUrl = "https://copilot-proxy.example.com";
+        const bearer = "exchanged-request-token-" + source;
+        resolveCopilotRuntimeAuthMock.mockResolvedValueOnce({ apiKey: bearer, baseUrl });
+        const data = profileId ? [{ id: "account-only", model_picker_enabled: true }] : [];
+        const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data }));
+        const observe = vi.fn();
+        const listed = await runObservedProviderCatalog(
+          {
+            provider: getProvider(id),
+            config: {},
+            env,
+            resolveProviderApiKey: () => ({ apiKey: undefined }),
+            resolveProviderAuth: noAuth,
+          },
+          observe,
+        );
+        expect(observe).toHaveBeenCalledExactlyOnceWith({
+          method: "source",
+          provider: id,
+          auth: { discoveryApiKey: githubToken, profileId },
+          enterpriseUrl: undefined,
+        });
+        expect(resolveCopilotRuntimeAuthMock.mock.calls[0]?.[0]).toMatchObject({
+          githubToken,
+          env,
+        });
+        expect(new Headers(wire.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
+          "Bearer " + bearer,
+        );
+        expect(listed).toEqual({
+          provider: { baseUrl, models: data.map(({ id }) => expect.objectContaining({ id })) },
+          outcomes: [{ provider: id, ...(profileId ? { profileId } : {}), status: "ready" }],
+        });
+        expect(JSON.stringify(listed)).not.toContain(bearer);
+      },
+    );
   });
 }
 
