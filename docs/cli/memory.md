@@ -606,6 +606,15 @@ remain untrusted and cannot be staged. Sessions previously purged with
 when their original transcripts still exist or their tracked hashes were
 cleared.
 
+When the same transcript entry is pending in SQLite and a retained archive in
+the same backfill, it is staged once. Matching uses the entry ID, not just text
+or time. A copy first seen in a later apply can still produce a duplicate.
+Old checkpoints do not identify the entries they consumed. Their first backfill
+can replay previously staged messages, even a whole unchanged source. Repeating
+the same date range skips entries recorded by that backfill, even after they leave
+the recent-message cache. A deferred earlier entry remains eligible. Backfill
+does not infer that an entry was written from an old source position.
+
 `--apply` drains the selected history to completion in one invocation while
 keeping each bounded batch in its own transaction. Human and JSON output report
 per-batch progress plus total batches, candidates, and staged entries. A

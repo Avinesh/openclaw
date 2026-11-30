@@ -59,6 +59,7 @@ export async function seedCanonicalTranscript(
     });
   }
   await upsertSessionEntry({ ...session, entry });
+  return { ...session, sessionId };
 }
 
 export function hashStagedContent(entries: Awaited<ReturnType<typeof readShortTermRecallEntries>>) {

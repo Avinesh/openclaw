@@ -29,6 +29,7 @@ import {
   recordSessionBackfillRewindBatch,
   resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
+  visitSessionBackfillReceipts,
 } from "./session-backfill-lifecycle.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
 import {
@@ -152,6 +153,7 @@ function compareSessionBackfillCandidates(
 }
 
 async function collectSessionBackfillCandidates(params: {
+  workspaceDir: string;
   sources: SessionIngestionSource[];
   files: Record<string, SessionIngestionFileState>;
   seenMessages: Record<string, string[]>;
@@ -160,8 +162,9 @@ async function collectSessionBackfillCandidates(params: {
   timezone?: string;
   drain?: SessionBackfillDrain;
 }) {
-  const candidates: SessionIngestionCandidate[] = [];
+  const candidates = new Map<string, SessionIngestionCandidate>();
   const scans = new Map<string, SessionBackfillScan>();
+  const revisited = new Map<string, SessionBackfillScan[]>();
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
 
   for (const source of params.sources) {
@@ -174,6 +177,7 @@ async function collectSessionBackfillCandidates(params: {
       !source.contentRevision ||
       pending.revision !== revision ||
       pending.fileState.contentHash !== checkpoint?.contentHash ||
+      pending.fileState.entryIdsHash !== checkpoint.entryIdsHash ||
       pending.fileState.lastContentLine !== checkpoint.lastContentLine
     ) {
       const scan = await scanSessionIngestionSource({
@@ -210,17 +214,42 @@ async function collectSessionBackfillCandidates(params: {
             .map((candidate) => [candidate.hash, candidate]),
         ),
       };
+      if (
+        checkpoint?.entryIdsHash &&
+        checkpoint.lastContentLine < checkpoint.lineCount &&
+        scan.candidates.some((candidate) => candidate.contentIndex < checkpoint.lineCount)
+      ) {
+        const group = revisited.get(source.stateKey) ?? [];
+        group.push(pending);
+        revisited.set(source.stateKey, group);
+      }
     }
     scans.set(sourceKey, pending);
+  }
+  // A gap can leave completed entries beyond the cursor after their recent hashes expire.
+  // Remove only exact, already-staged physical positions before selecting this batch.
+  if (revisited.size) {
+    await visitSessionBackfillReceipts(params.workspaceDir, ({ stateKey, contentIndex, hash }) => {
+      for (const scan of revisited.get(stateKey) ?? []) {
+        if (scan.byLine.get(hash) === contentIndex) {
+          scan.byLine.delete(hash);
+          scan.byTime.delete(hash);
+        }
+      }
+    });
+  }
+  for (const pending of scans.values()) {
     let count = 0;
     for (const candidate of pending.byTime.values()) {
-      candidates.push(candidate);
+      if (!candidates.has(candidate.hash)) {
+        candidates.set(candidate.hash, candidate);
+      }
       if (++count === perFileCap) {
         break;
       }
     }
   }
-  const selected = candidates
+  const selected = [...candidates.values()]
     .toSorted(compareSessionBackfillCandidates)
     .slice(0, SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP);
   const byDay = new Map<string, SessionIngestionCandidate[]>();
@@ -463,6 +492,7 @@ async function executeSessionBackfillBatchCore(
     admissionPolicy: resolveAdmissionPolicy(params.pluginConfig),
   });
   const collected = await collectSessionBackfillCandidates({
+    workspaceDir,
     sources,
     files: state.files,
     seenMessages: state.seenMessages,
@@ -480,12 +510,17 @@ async function executeSessionBackfillBatchCore(
   const selectedHashes = selectedDays.flatMap((day) =>
     day.candidates.map((candidate) => candidate.hash),
   );
+  const consumed: SessionIngestionCandidate[] = [];
   const nextFiles = { ...state.files };
   let hasMore = false;
   for (const scan of collected.scans.values()) {
     for (const hash of selectedHashes) {
-      scan.byTime.delete(hash);
-      scan.byLine.delete(hash);
+      const physical = scan.byTime.get(hash);
+      if (physical) {
+        consumed.push(physical);
+        scan.byTime.delete(hash);
+        scan.byLine.delete(hash);
+      }
     }
     hasMore ||= scan.byTime.size > 0;
     scan.fileState = {
@@ -517,17 +552,6 @@ async function executeSessionBackfillBatchCore(
   }
 
   if (params.apply) {
-    await recordSessionBackfillRewindBatch({
-      workspaceDir,
-      candidates: selectedDays.flatMap((day) =>
-        day.candidates.map((candidate) => ({
-          contentIndex: candidate.contentIndex,
-          hash: candidate.hash,
-          scope: candidate.scope,
-          stateKey: candidate.stateKey,
-        })),
-      ),
-    });
     if (selectedDays.length > 0) {
       stagedEntries = await applySessionBackfillDays({
         workspaceDir,
@@ -536,17 +560,26 @@ async function executeSessionBackfillBatchCore(
         ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
       });
     }
+    // One corpus write may cover several physical copies. Only acknowledge them
+    // after staging succeeds, retaining each source's existing rewind position.
+    await recordSessionBackfillRewindBatch({
+      workspaceDir,
+      candidates: consumed.map(({ contentIndex, hash, scope, stateKey }) => ({
+        contentIndex,
+        hash,
+        scope,
+        stateKey,
+      })),
+    });
     const nextSeenMessages = { ...state.seenMessages };
-    for (const { candidates } of selectedDays) {
-      const hashesByScope = new Map<string, string[]>();
-      for (const candidate of candidates) {
-        const hashes = hashesByScope.get(candidate.scope) ?? [];
-        hashes.push(candidate.hash);
-        hashesByScope.set(candidate.scope, hashes);
-      }
-      for (const [scope, hashes] of hashesByScope) {
-        nextSeenMessages[scope] = mergeTrackedMessageHashes(nextSeenMessages[scope] ?? [], hashes);
-      }
+    const hashesByScope = new Map<string, string[]>();
+    for (const { scope, hash } of consumed) {
+      const hashes = hashesByScope.get(scope) ?? [];
+      hashes.push(hash);
+      hashesByScope.set(scope, hashes);
+    }
+    for (const [scope, hashes] of hashesByScope) {
+      nextSeenMessages[scope] = mergeTrackedMessageHashes(nextSeenMessages[scope] ?? [], hashes);
     }
     await writeSessionIngestionState(workspaceDir, {
       ...state,

@@ -131,6 +131,7 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
     };
   };
   const ingest = async (
+    entry: Awaited<ReturnType<typeof exported>>,
     previous?: Awaited<ReturnType<typeof scanSessionIngestionSource>>["fileState"],
   ) => {
     const source = sessionIngestionSourceFromCorpus(await corpus(), "dreaming");
@@ -143,6 +144,8 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
       maxCandidates: 6,
       classifyDay: () => "include",
     });
+    const events = await readSessionTranscriptEvents(target);
+    const lines = entry.content.split("\n");
     return {
       status: scan.status,
       scannedEndIndex: scan.scannedEndIndex,
@@ -151,7 +154,21 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
         lineCount: scan.fileState.lineCount,
         lastContentLine: scan.fileState.lastContentLine,
       },
-      candidates: scan.candidates.map(({ sessionOrigin: _origin, ...candidate }) => candidate),
+      candidates: scan.candidates.map(({ sessionOrigin: _origin, ...candidate }) => {
+        const { contentIndex: i, scope, snippet } = candidate;
+        const n = entry.lineMap[i]!;
+        const id = asOptionalRecord(events[n - 1])?.id;
+        const time = entry.messageTimestampsMs[i];
+        const identity = ["main", sessionId, id, i - entry.lineMap.indexOf(n), time, lines[i]];
+        expect(candidate.hash).toBe(
+          createHash("sha1").update(JSON.stringify(identity)).digest("hex"),
+        );
+        // The pre-streaming golden uses the old receipt; keep all its export checks intact.
+        return {
+          ...candidate,
+          hash: createHash("sha1").update(`${scope}\nts:${time}\n${snippet}`).digest("hex"),
+        };
+      }),
       previousFileState: scan.fileState,
     };
   };
@@ -184,16 +201,16 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
   };
 
   const before = await exported();
-  const firstScan = await ingest();
+  const firstScan = await ingest(before);
   const firstIndex = await indexed();
   await append(appendedEvents);
   const after = await exported();
-  const appendScan = await ingest(firstScan.previousFileState);
-  const unchangedScan = await ingest(appendScan.previousFileState);
+  const appendScan = await ingest(after, firstScan.previousFileState);
+  const unchangedScan = await ingest(after, appendScan.previousFileState);
   const secondIndex = await indexed();
   await append(resetEvents);
   const reset = await exported();
-  const resetScan = await ingest(unchangedScan.previousFileState);
+  const resetScan = await ingest(reset, unchangedScan.previousFileState);
   const thirdIndex = await indexed();
   const digest = {
     before,

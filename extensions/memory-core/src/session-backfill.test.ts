@@ -10,6 +10,11 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
 import {
+  appendSessionTranscriptMessagesByIdentity,
+  readSessionTranscriptEvents,
+  readVisibleSessionTranscriptMessageEntries,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -87,6 +92,59 @@ afterEach(() => {
 });
 
 describe("runSessionBackfill", () => {
+  it("stages a copied entry once but keeps two turns with the same text and time", async () => {
+    const workspaceDir = await createIsolatedWorkspace("copied-entries-");
+    const turn = ownerMessage("The voltmeter belongs on the top shelf.");
+    const session = await seedCanonicalTranscript("restored", [turn]);
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "restored.jsonl.deleted.2026-03-01T12-00-00.000Z",
+    );
+    const events = await readSessionTranscriptEvents(session);
+    await fs.writeFile(archive, events.map((event) => JSON.stringify(event)).join("\n") + "\n");
+    await seedCanonicalTranscript("restored", [turn]);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(2);
+    const corpus = await fs.readFile(
+      path.join(workspaceDir, "memory/.dreams/session-corpus/2026-02-01.txt"),
+      "utf8",
+    );
+    const [, distinct] = await readVisibleSessionTranscriptMessageEntries(session);
+    const lines = corpus.trimEnd().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines).toContain(
+      `[main/sessions/main/restored#L${distinct!.seq}] User: ${turn.content}`,
+    );
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+  });
+
+  it("does not consume a restored February entry during a March-only apply", async () => {
+    const workspaceDir = await createIsolatedWorkspace("restored-range-");
+    const jan = ownerMessage("Keep the January reading.", "2026-01-01T10:00:00Z");
+    const feb = ownerMessage("Keep the February reading.");
+    const mar = ownerMessage("Keep the March reading.", "2026-03-01T10:00:00Z");
+    const apply = (from?: string) => runBackfill(workspaceDir, { apply: true, from });
+    const original = await seedCanonicalTranscript("s", [jan, feb]);
+    expect((await apply("2026-02-01")).candidateCount).toBe(1);
+    const checkpoint = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    const [, a] = await readVisibleSessionTranscriptMessageEntries(original);
+    const corpus = () =>
+      fs.readFile(path.join(workspaceDir, "memory/.dreams/session-corpus/2026-02-01.txt"), "utf8");
+    const before = await corpus();
+    // The harness keeps memory in its original store. Change only the transcript database.
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(workspaceDir, "replacement"));
+    const restored = await seedCanonicalTranscript("s", [jan, feb, mar]);
+    const [, b] = await readVisibleSessionTranscriptMessageEntries(restored);
+    expect(b!.entryId).not.toBe(a!.entryId);
+    expect(await dreamingTestState.readSessionIngestionState(workspaceDir)).toEqual(checkpoint);
+    expect((await apply("2026-03-01")).candidateCount).toBe(1);
+    expect(await corpus()).toBe(before);
+    expect((await apply()).candidateCount).toBe(2);
+    expect((await corpus()).slice(before.length)).toBe(
+      `[main/sessions/main/s#L${b!.seq}] User: ${feb.content}\n`,
+    );
+    expect((await apply()).candidateCount).toBe(0);
+  });
+
   it("keeps REM preview mode mutually exclusive with apply", async () => {
     const workspaceDir = await createIsolatedWorkspace("rem-apply-");
 
@@ -296,6 +354,32 @@ describe("runSessionBackfill", () => {
     expect(second.continuation).toEqual({ advanced: true, hasMore: false });
     expect(exhausted.result.candidateCount).toBe(0);
     expect(exhausted.continuation).toEqual({ advanced: false, hasMore: false });
+  });
+
+  it("does not replay evicted entries beyond a date-range gap", async () => {
+    const workspaceDir = await createIsolatedWorkspace("range-eviction-");
+    const session = await seedCanonicalTranscript("s", [
+      ownerMessage("Defer the January reading.", "2026-01-15T12:00:00Z"),
+    ]);
+    const feb = Date.parse("2026-02-01T10:00:00Z");
+    await appendSessionTranscriptMessagesByIdentity({
+      ...session,
+      messages: Array.from({ length: 4097 }, (_, i) => ({
+        message: {
+          role: "user",
+          content: "Keep the February reading.",
+          timestamp: feb + i,
+          __openclaw: { senderIsOwner: true },
+        },
+      })),
+    });
+    const apply = (from?: string) => runBackfill(workspaceDir, { apply: true, from });
+    expect((await apply("2026-02-01")).candidateCount).toBe(4097);
+    const corpus = path.join(workspaceDir, "memory/.dreams/session-corpus/2026-02-01.txt");
+    const before = await fs.readFile(corpus, "utf8");
+    expect((await apply("2026-02-01")).candidateCount).toBe(0);
+    expect(await fs.readFile(corpus, "utf8")).toBe(before);
+    expect((await apply()).days.map(({ day }) => day)).toEqual(["2026-01-15"]);
   });
 
   it("does not advance the cursor past messages excluded by a date range", async () => {
