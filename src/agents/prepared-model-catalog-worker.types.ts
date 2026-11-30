@@ -76,6 +76,7 @@ export type PreparedModelWorkerOutcome =
           | {
               kind: "catalog";
               snapshot: ModelCatalogSnapshot;
+              searchedProviderIds: readonly string[];
               runtimeModels: Map<string, Model[]>;
               providerExpiries: Map<string, number>;
               /** Planned generated catalogs; only the main thread persists them. */

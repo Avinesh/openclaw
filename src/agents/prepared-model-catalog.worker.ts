@@ -40,6 +40,7 @@ import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { captureAuthProfileCredentialCommits } from "../state/user-model-account-authority.js";
 import { withTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import {
+  credentialedModelProviderIds,
   resolveAgentCredentialMapFromStore,
   resolveUsableAgentCredentialModes,
 } from "./agent-auth-credentials.js";
@@ -321,9 +322,9 @@ async function runCatalogRequest(
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
       credentials,
-      providerIds: [
-        ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
-      ].toSorted((left, right) => left.localeCompare(right)),
+      providerIds: request.providerIds
+        ? [...new Set(request.providerIds)].toSorted((a, b) => a.localeCompare(b))
+        : credentialedModelProviderIds(config, credentials, value.providerIds),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
@@ -332,11 +333,9 @@ async function runCatalogRequest(
       workspaceDir: value.input.workspaceDir,
       pluginMetadataSnapshot,
       providerDiscoveryProviderIds: [
-        ...new Set([
-          ...value.providerIds,
-          ...Object.keys(credentials),
-          ...exactAgentFacts.providerIds,
-        ]),
+        ...value.providerIds,
+        ...Object.keys(credentials),
+        ...exactAgentFacts.providerIds,
       ],
     });
     // Unknown credential providers are not plugin owners. Keep planning coverage bounded
@@ -516,6 +515,7 @@ async function runCatalogRequest(
       status: "ok",
       kind: "catalog",
       snapshot: facts.modelCatalog,
+      searchedProviderIds: exactAgentFacts.providerIds,
       runtimeModels,
       providerExpiries: source.providerExpiries ?? new Map(),
       pluginCatalogs: source.pluginCatalogs,

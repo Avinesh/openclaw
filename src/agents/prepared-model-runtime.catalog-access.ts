@@ -245,20 +245,19 @@ export function createPersistentModelCatalogAccess(
       const providers = providerIds ?? eligibleProviders;
       const {
         modelCatalog: workerCatalog,
+        searchedProviderIds,
         configuredRuntimeModels,
         runtimeModels,
         providerExpiries,
       } = await worker.loadCatalog(providerIds, (error) => onFailure(error, providers), refresh);
       assertCurrent();
-      const scope = new Set(
-        (
-          providerIds ?? [
-            ...eligibleProviders,
-            ...workerCatalog.entries.map((entry) => entry.provider),
-            ...(workerCatalog.providerOutcomes ?? []).map((outcome) => outcome.provider),
-          ]
-        ).map(normalizeProvider),
-      );
+      // Configured and saved rows can be visible without their provider being searched.
+      const scope = new Set(searchedProviderIds.map(normalizeProvider));
+      if (!providerIds) {
+        for (const outcome of workerCatalog.providerOutcomes ?? []) {
+          scope.add(normalizeProvider(outcome.provider));
+        }
+      }
       const discoveredAuth = getPreparedModelFullCatalogAuth(workerCatalog);
       if (!discoveredAuth) {
         throw new Error("prepared model catalog worker omitted its auth generation");
@@ -277,7 +276,11 @@ export function createPersistentModelCatalogAccess(
               scope.has(normalizeProvider(provider)),
             )
           : workerCatalog,
-        new Map([...runtimeModels].filter(([provider]) => scope.has(normalizeProvider(provider)))),
+        providerIds
+          ? new Map(
+              [...runtimeModels].filter(([provider]) => scope.has(normalizeProvider(provider))),
+            )
+          : runtimeModels,
         retained,
         auth,
         normalizeProvider,

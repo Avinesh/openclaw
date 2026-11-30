@@ -9,7 +9,7 @@ import {
   createOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
-import { apiKey, authStore } from "./model-catalog-fixtures.test-support.js";
+import { apiKey, authStore, model } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import {
@@ -28,9 +28,49 @@ import {
   startCatalogBuild,
 } from "./prepared-model-catalog-worker.test-support.js";
 import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
-import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
+import type { PreparedModelRuntimeOwner } from "./prepared-model-runtime.types.js";
+import {
+  loadCompletedFullCatalog,
+  usePreparedCatalogWorkerFixtures,
+} from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
+
+it("discovers an inline-key sibling on cold full acquisition without claiming static-only rows", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
+  const staticProvider = "static-only";
+  const route = {
+    api: "openai-completions" as const,
+    baseUrl: "https://worker-catalog.invalid/v1",
+  };
+  const input = catalogInput(fixture, {
+    config: {
+      ...fixture.config,
+      agents: { defaults: { model: "default-provider/selected" } },
+      models: {
+        providers: {
+          [PROVIDER_ID]: { ...route, apiKey: "inline-key-not-real", models: [model("authored")] },
+          [staticProvider]: { ...route, models: [model("declared")] },
+        },
+      },
+    },
+  });
+  const owner: Pick<PreparedModelRuntimeOwner, "provenance" | "catalogInventory"> = {
+    provenance: "standalone",
+  };
+  const retirement = new AbortController();
+  retireAfterTest(() => retirement.abort());
+  const build = (await startCatalogBuild(input, retirement, owner).pending)[0]!;
+  retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
+  const catalog = await loadCompletedFullCatalog(build.snapshot);
+  const ids = (provider: string) =>
+    catalog.entries.filter((row) => row.provider === provider).map((row) => row.id);
+  expect(ids(staticProvider)).toContain("declared");
+  expect.soft(ids(PROVIDER_ID)).toContain("plugin-generation-v1");
+  const searched = owner.catalogInventory!.providers;
+  expect(searched.has("default-provider")).toBe(true); // Searched, but returned no rows.
+  expect(searched.has(staticProvider)).toBe(false);
+});
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
   const fixture = await createCatalogFixture(

@@ -152,6 +152,10 @@ vi.mock("./prepared-model-catalog-worker.js", async (importOriginal) => ({
         );
         return {
           modelCatalog: catalog,
+          searchedProviderIds: providerIds ?? [
+            ...factoryArgs[0].agentFacts.providerIds,
+            ...Object.keys(factoryArgs[0].agentFacts.credentials),
+          ],
           runtimeModels: new Map(),
           providerExpiries: new Map(),
           configuredRuntimeModels: factoryArgs[0].agentFacts.configuredRuntimeModels,

@@ -330,6 +330,7 @@ type PreparedModelCatalogWorker = Readonly<{
     refresh?: boolean,
   ) => Promise<
     Pick<PreparedModelRuntimeCatalogFacts, "modelCatalog" | "configuredRuntimeModels"> & {
+      searchedProviderIds: readonly string[];
       runtimeModels: Map<string, Model[]>;
       providerExpiries: Map<string, number>;
     }
@@ -662,6 +663,7 @@ export function createPreparedModelCatalogWorker(
       });
       return {
         modelCatalog,
+        searchedProviderIds: message.searchedProviderIds,
         configuredRuntimeModels: message.configuredRuntimeModels,
         runtimeModels: message.runtimeModels,
         providerExpiries: message.providerExpiries,
