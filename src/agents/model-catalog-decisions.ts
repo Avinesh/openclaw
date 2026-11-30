@@ -26,7 +26,6 @@ import { resolveAuthStoreReadOnlyValidUntil } from "./auth-profiles/read-only-av
 import { listCliRuntimeModelBackendBindings } from "./cli-backends.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
-import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import {
   createModelAuthAvailabilityResolver,
   type ModelAuthAvailabilityEvaluation,
@@ -290,10 +289,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     agentId: params.agentId,
     authStore,
     agentDir,
-    preparedCliRuntimeAuthDirectories: {
-      agentDir,
-      inheritedAuthDir: resolveLegacyInheritedAuthDir(params.cfg),
-    },
     env: process.env,
     metadataSnapshot,
     preparedRuntimeAuthModes: params.preparedRuntimeAuthModes,

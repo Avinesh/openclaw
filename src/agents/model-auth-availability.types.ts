@@ -10,7 +10,6 @@ import type { PreparedAgentCredentialModes } from "./agent-auth-credential-modes
 import type { RuntimeAuthMaterialization } from "./auth-profiles/runtime-materializations.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
-import type { CliRuntimeAuthDirectories } from "./model-runtime-aliases.js";
 import type { createOpenAIModelRoutesResolver } from "./openai-model-routes.js";
 import type { ProviderModelAuthEvidence } from "./provider-model-auth-source-plan.js";
 
@@ -70,7 +69,6 @@ export type CreateModelAuthAvailabilityResolverParams = {
     ref: ModelAuthAvailabilityRef,
   ) => ModelAuthAvailabilityEvaluation;
   cfg: OpenClawConfig;
-  preparedCliRuntimeAuthDirectories?: CliRuntimeAuthDirectories;
   agentId?: string;
   authStore: AuthProfileStore;
   agentDir?: string;

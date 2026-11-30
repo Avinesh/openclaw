@@ -35,10 +35,7 @@ import {
   createModelVisibilityPolicy,
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
 } from "../../agents/model-visibility-policy.js";
-import {
-  createModelCatalogIdentityKeyResolver,
-  resolveModelCatalogIdentityKey,
-} from "../../agents/openai-model-routes.js";
+import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model-routes.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import {
@@ -288,7 +285,7 @@ export async function prepareModelsListResult({
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);
     const { evaluateNative } = projector;
-    const { normalizeProvider, providerFilter, matchesProvider } = createModelsListProviderFilter({
+    const matchesProvider = createModelsListProviderFilter({
       config: cfg,
       metadataSnapshot,
       catalog,
@@ -342,7 +339,7 @@ export async function prepareModelsListResult({
     const readOutcomeProjection = () => {
       const accountSelection = readAccountSelection?.();
       const isVisibleProvider = (provider: string) =>
-        (!providerFilter || normalizeProvider(provider) === providerFilter) &&
+        matchesProvider({ provider }) &&
         (["all", "provider-config"].includes(view) ||
           visibilityPolicy.allowAny ||
           [...visibilityPolicy.allowedKeys].some((key) => key.startsWith(`${provider}/`)));
@@ -636,7 +633,8 @@ export async function prepareModelsListResult({
         metadataSnapshot,
         // The all view projects exactly its input rows. Scope expensive per-row auth and
         // runtime preparation here while retaining the complete catalog for policy and diagnostics.
-        catalog: view === "all" && providerFilter ? catalog.filter(matchesProvider) : catalog,
+        catalog:
+          view === "all" && params.params.provider ? catalog.filter(matchesProvider) : catalog,
         defaultProvider: DEFAULT_PROVIDER,
         defaultModel,
         agentId,
@@ -646,8 +644,7 @@ export async function prepareModelsListResult({
         retainedModel,
         selectedModel,
         routeVariants,
-        prepareEntry: (entry, variants) => {
-          const key = resolveModelCatalogIdentityKey(entry);
+        prepareEntry: (entry, variants, key) => {
           const twin =
             view === "all"
               ? undefined

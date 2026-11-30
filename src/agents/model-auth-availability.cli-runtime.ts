@@ -20,10 +20,7 @@ import type {
   ModelAuthAvailabilityRef,
   ModelAuthAvailabilityResolver,
 } from "./model-auth-availability.types.js";
-import {
-  resolveCliRuntimeExecutionProvider,
-  type CliRuntimeAuthDirectories,
-} from "./model-runtime-aliases.js";
+import { resolveCliRuntimeExecutionProvider } from "./model-runtime-aliases.js";
 import type { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 import {
   collectPreparedModelRuntimeConfiguredRefs,
@@ -37,7 +34,7 @@ export function createCliRuntimeModelAuthEvaluator(
     authStore: AuthProfileStore;
     agentId?: string;
     metadataSnapshot?: PluginMetadataSnapshot;
-    preparedCliRuntimeAuthDirectories?: CliRuntimeAuthDirectories;
+    preparedRuntimeAuthStore?: AuthProfileStore;
     preparedRuntimeAuthModes?: PreparedAgentCredentialModes;
     preparedSyntheticAuthComplete?: boolean;
   },
@@ -70,7 +67,7 @@ export function createCliRuntimeModelAuthEvaluator(
               modelId: ref.modelId,
               authProfileId: selectedProfileId,
               metadataSnapshot: params.metadataSnapshot,
-              preparedAuthDirectories: params.preparedCliRuntimeAuthDirectories,
+              preparedAuthStore: params.preparedRuntimeAuthStore,
             },
             configuredRuntimePolicy,
           ) ?? normalizedProvider);

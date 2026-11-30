@@ -59,7 +59,15 @@ export function listDecisionModels({
   catalog: readonly ModelCatalogEntry[];
 }) {
   const decisionModels: NonNullable<ModelsListResult["decisionModels"]> = [];
-  if (config.plugins?.enabled !== false) {
+  const plugins =
+    config.plugins?.enabled === false
+      ? []
+      : listAvailableManifestContractPlugins({
+          snapshot,
+          config,
+          contract: "decisionProviders",
+        });
+  if (plugins.length) {
     const normalizeProvider = createPreparedModelCatalogProviderNormalizer(snapshot, config);
     const byProvider = new Map<string, ModelCatalogEntry[]>();
     for (const row of catalog) {
@@ -69,11 +77,7 @@ export function listDecisionModels({
       byProvider.set(provider, rows);
     }
     const seen = new Set<string>();
-    for (const plugin of listAvailableManifestContractPlugins({
-      snapshot,
-      config,
-      contract: "decisionProviders",
-    })) {
+    for (const plugin of plugins) {
       // Metadata identifies an installed adapter; advertised facts never register one.
       for (const provider of plugin.contracts?.decisionProviders ?? []) {
         const canonical = normalizeProvider(provider);
@@ -119,8 +123,11 @@ export function createModelsListProviderFilter(params: {
   provider?: string;
 }) {
   const { config, metadataSnapshot, catalog } = params;
+  if (!params.provider) {
+    return () => true;
+  }
   const normalizeProvider = createPreparedModelCatalogProviderNormalizer(metadataSnapshot, config);
-  const providerFilter = params.provider ? normalizeProvider(params.provider) : undefined;
+  const providerFilter = normalizeProvider(params.provider);
   if (providerFilter) {
     const decisionProviderIds = (
       metadataSnapshot.owners.contracts.get("decisionProviders") ?? []
@@ -142,10 +149,6 @@ export function createModelsListProviderFilter(params: {
       );
     }
   }
-  return {
-    normalizeProvider,
-    providerFilter,
-    matchesProvider: (entry: { provider: string }) =>
-      !providerFilter || normalizeProvider(entry.provider) === providerFilter,
-  };
+  return (entry: { provider: string }) =>
+    !providerFilter || normalizeProvider(entry.provider) === providerFilter;
 }

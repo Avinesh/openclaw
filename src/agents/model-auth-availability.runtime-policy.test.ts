@@ -3,10 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./auth-profiles/path-resolve.native.js";
-import {
-  clearRuntimeAuthProfileStoreSnapshots,
-  setRuntimeAuthProfileStoreSnapshot,
-} from "./auth-profiles/runtime-snapshots.js";
+import * as runtimeSnapshots from "./auth-profiles/runtime-snapshots.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import * as harnessPolicy from "./harness/policy.js";
 import { createModelAuthAvailabilityResolver } from "./model-auth-availability.js";
@@ -23,7 +20,7 @@ const route = {
 
 beforeEach(() => {
   prepareSharedAuthStoreOwnershipForNative();
-  setRuntimeAuthProfileStoreSnapshot(authStore);
+  runtimeSnapshots.setRuntimeAuthProfileStoreSnapshot(authStore);
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: () => undefined,
     resolvePluginSetupRegistry: () => createEmptyPluginSetupRegistry(),
@@ -41,7 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cliBackendsTesting.resetDepsForTest();
-  clearRuntimeAuthProfileStoreSnapshots();
+  runtimeSnapshots.clearRuntimeAuthProfileStoreSnapshots();
 });
 
 it("resolves authored model rows once through actual automatic CLI fallback", () => {
@@ -64,11 +61,13 @@ it("resolves authored model rows once through actual automatic CLI fallback", ()
     cfg,
     agentId: "main",
     authStore,
+    preparedRuntimeAuthStore: authStore,
     metadataSnapshot,
     env: {},
   });
   const harness = vi.spyOn(harnessPolicy, "resolveAgentHarnessPolicy");
   const execution = vi.spyOn(runtimeAliases, "resolveCliRuntimeExecutionProvider");
+  const snapshot = vi.spyOn(runtimeSnapshots, "getPreparedRuntimeAuthProfileStoreSnapshotCore");
   modelIdReads = 0;
 
   const evaluation = resolver.evaluateRuntimeModelAuth(" AnThRoPiC ", route);
@@ -93,6 +92,7 @@ it("resolves authored model rows once through actual automatic CLI fallback", ()
   ).toBe(null);
   expect(execution).not.toHaveBeenCalled();
   expect(modelIdReads).toBe(0);
+  expect(snapshot).not.toHaveBeenCalled();
 });
 
 it("keeps missing selected profiles terminal despite prepared native CLI authentication", () => {
