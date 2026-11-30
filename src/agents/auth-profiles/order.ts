@@ -161,8 +161,6 @@ type ResolveAuthProfileOrderParams = {
   forModel?: string;
   /** Account-wide selection ignores windows limited to one model. */
   cooldownScope?: "all-models";
-  /** An inventory reader with no current auth can compare the ended sign-in, never use it. */
-  includeFencedOAuthForInventory?: boolean;
   /** Read-only status keeps unresolved refs and leaves usage bookkeeping unchanged. */
   readinessMode?: "execution" | "read-only";
   /** Runtime resolvers may observe a durable pending refresh through settlement. */
@@ -191,6 +189,20 @@ export function prependAuthProfilePin(
 /** Resolves ordered usable auth profiles plus whether an explicit order owns selection. */
 export function resolveAuthProfileOrderWithMetadata(
   params: ResolveAuthProfileOrderParams,
+): AuthProfileOrderResolution {
+  return resolveOrderedProfiles(params, false);
+}
+
+/** Inventory alone may compare a fenced generation; it cannot authenticate with it. */
+export function resolveFencedInventoryProfileOrder(
+  params: Omit<ResolveAuthProfileOrderParams, "readinessMode">,
+): string[] {
+  return resolveOrderedProfiles({ ...params, readinessMode: "read-only" }, true).profileIds;
+}
+
+function resolveOrderedProfiles(
+  params: ResolveAuthProfileOrderParams,
+  includeFencedGeneration: boolean,
 ): AuthProfileOrderResolution {
   const { cfg, store, provider, preferredProfile, forModel } = params;
   const providerKey = normalizeProviderId(provider);
@@ -236,7 +248,7 @@ export function resolveAuthProfileOrderWithMetadata(
       eligibility.eligible ||
       (params.readinessMode === "read-only" &&
         (eligibility.reasonCode === "unresolved_ref" ||
-          (params.includeFencedOAuthForInventory === true &&
+          (includeFencedGeneration &&
             (eligibility.reasonCode === "refresh_failed" || eligibility.reasonCode === "expired") &&
             store.profiles[profileId]?.type === "oauth" &&
             isOAuthRefreshFence(store.profiles[profileId]))))

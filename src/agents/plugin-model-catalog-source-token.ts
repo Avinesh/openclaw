@@ -6,7 +6,10 @@ import {
   readOAuthRefreshGenerationDigest,
   isOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
-import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
+import {
+  resolveAuthProfileOrder,
+  resolveFencedInventoryProfileOrder,
+} from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { PreparedApiKeyMarkers } from "./model-auth-markers.js";
 import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
@@ -124,6 +127,6 @@ export function fingerprintProviderSourceTokenSelection(params: {
     eligible:
       eligible.length || hasAlternative
         ? eligible
-        : resolveAuthProfileOrder({ ...orderParams, includeFencedOAuthForInventory: true }),
+        : resolveFencedInventoryProfileOrder(orderParams),
   });
 }

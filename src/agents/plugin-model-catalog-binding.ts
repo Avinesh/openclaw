@@ -10,7 +10,7 @@ import {
   isOAuthRefreshFence,
   readOAuthRefreshGenerationDigest,
 } from "./auth-profiles/oauth-refresh-marker.js";
-import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
+import { resolveFencedInventoryProfileOrder } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   createCatalogApiKeyResolver,
@@ -137,14 +137,12 @@ export function getPluginModelCatalogBinding(params: {
     ) {
       // Live selection always wins. With no current account, only its durable fence can
       // match a former observation; the fence never becomes an executable credential.
-      const [id] = resolveAuthProfileOrder({
+      const [id] = resolveFencedInventoryProfileOrder({
         cfg: config,
         store: authStore,
         provider,
         authAliasLookupParams: lookup,
         cooldownScope: "all-models",
-        readinessMode: "read-only",
-        includeFencedOAuthForInventory: true,
       });
       const fenced = id ? authStore.profiles[id] : undefined;
       if (fenced?.type === "oauth" && isOAuthRefreshFence(fenced)) {
