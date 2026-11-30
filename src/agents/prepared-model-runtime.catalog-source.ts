@@ -1,4 +1,7 @@
+import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { planManifestModelCatalogRows } from "../model-catalog/manifest-planner.js";
 import { resolveInstalledManifestRegistryIndexFingerprint } from "../plugins/manifest-registry-installed.js";
+import { resolveEligibleManifestCatalogPlugins } from "./model-catalog-manifest.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   getPreparedModelFullCatalogAuth,
@@ -52,15 +55,20 @@ function preparedProviderCatalogSource(
   normalize: (provider: string) => string,
 ): string {
   const { config } = facts.input;
-  const pluginIds = generation.pluginMetadataSnapshot.owners.providers.get(provider) ?? [];
+  const { owners } = generation.pluginMetadataSnapshot;
+  const pluginIds = new Set([
+    ...(owners.providers.get(provider) ?? []),
+    ...(owners.modelCatalogProviders.get(provider) ?? []),
+  ]);
   const providerEntries = <T>(entries: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(entries ?? {}).filter(([id]) => normalize(id) === provider));
   return fingerprintPreparedRuntimeFacts({
     // An upgraded owning plugin may list different models; its rows are not carried across.
     pluginPackages: generation.pluginMetadataSnapshot.index.plugins
-      .filter(({ pluginId }) => pluginIds.includes(pluginId))
-      .map(({ pluginId, packageVersion, installRecordHash }) => [
+      .filter(({ pluginId }) => pluginIds.has(pluginId))
+      .map(({ pluginId, enabled, packageVersion, installRecordHash }) => [
         pluginId,
+        enabled,
         packageVersion,
         installRecordHash,
       ]),
@@ -77,9 +85,9 @@ function preparedProviderCatalogSource(
     },
     plugins: {
       ...config.plugins,
-      allow: config.plugins?.allow?.filter((id) => pluginIds.includes(id)),
-      deny: config.plugins?.deny?.filter((id) => pluginIds.includes(id)),
-      entries: Object.fromEntries(pluginIds.map((id) => [id, config.plugins?.entries?.[id]])),
+      allow: config.plugins?.allow?.filter((id) => pluginIds.has(id)),
+      deny: config.plugins?.deny?.filter((id) => pluginIds.has(id)),
+      entries: Object.fromEntries([...pluginIds].map((id) => [id, config.plugins?.entries?.[id]])),
     },
     env: { config: config.env, runtime: facts.env },
   });
@@ -121,8 +129,7 @@ export function prepareRetainedProviderCatalog(
   const inventory =
     params.inventoryOwner.catalogInventory ??
     (seed?.pluginFingerprint === pluginFingerprint ? seed : undefined);
-  // Full acquisition also discovers providers outside eligibleProviders; only a full refresh
-  // reacquires them, so every provider whose own identity is unchanged keeps its rows.
+  // A full acquisition can publish rows outside the selected or credentialed providers.
   const providerSources = new Map(
     [
       ...new Set([
@@ -143,9 +150,7 @@ export function prepareRetainedProviderCatalog(
     [...providerSources.keys()].filter(
       (provider) =>
         (inventory?.providers.get(provider)?.source ??
-          (inventory?.pluginFingerprint === pluginFingerprint
-            ? inventory.passiveProviderSources?.get(provider)
-            : undefined)) === providerSources.get(provider) &&
+          inventory?.passiveProviderSources?.get(provider)) === providerSources.get(provider) &&
         hasSamePreparedModelCatalogAuth(
           previousAuth,
           facts,
@@ -202,6 +207,43 @@ export function prepareRetainedProviderCatalog(
   const unretainedProviders = [...(inventory?.providers.keys() ?? [])].filter(
     (provider) => !provenProviders.has(provider),
   );
+  if (
+    retainedInventory?.passiveProviderSources?.size &&
+    inventory?.pluginFingerprint !== pluginFingerprint
+  ) {
+    // Recheck full-only rows without turning a bundled, configured or static-hook declaration
+    // into a request to an unrelated provider. A provider can publish both kinds of row.
+    const bundled = planManifestModelCatalogRows({
+      registry: {
+        plugins: resolveEligibleManifestCatalogPlugins(
+          params.pluginGeneration.pluginMetadataSnapshot,
+          facts.input.config,
+        ),
+      },
+      providerFilters: [...retainedInventory.passiveProviderSources.keys()],
+    });
+    const staticRows = new Set(bundled.rows.map((row) => row.mergeKey));
+    const keyOf = (row: { provider: string; id: string }) =>
+      buildModelCatalogMergeKey(normalizeProvider(row.provider), row.id);
+    for (const row of [
+      ...params.catalogFacts.modelCatalog.entries,
+      ...(retainedInventory.catalog.staticEntries ?? []),
+    ]) {
+      staticRows.add(keyOf(row));
+    }
+    const fullOnly = new Set<string>();
+    for (const row of retainedInventory.catalog.entries) {
+      const provider = normalizeProvider(row.provider);
+      if (
+        !row.nativeRuntime &&
+        retainedInventory.passiveProviderSources.has(provider) &&
+        !staticRows.has(keyOf(row))
+      ) {
+        fullOnly.add(provider);
+      }
+    }
+    unretainedProviders.push(...fullOnly);
+  }
   // Only prepared facts escape; callbacks here would retain the previous inventory.
   return {
     retainedInventory,

@@ -252,6 +252,48 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(2);
 });
 
+it("keeps full-only picker rows while a new plugin generation revalidates their provider", async ({
+  signal,
+}) => {
+  const config: OpenClawConfig = {
+    agents: {
+      entries: { pro: {} },
+      defaults: { model: "custom/saved-model", modelPolicy: { allow: ["*"] } },
+    },
+  };
+  const outside = { provider: "outside", id: "hosted-full-only", name: "Hosted" };
+  const declared = { provider: "static-only", id: "declared", name: "Declared" };
+  const release = createDeferredCore();
+  const worker = mocks.runPreparedModelCatalogWorker;
+  worker.mockImplementation(async (ids) => {
+    if (ids) {
+      await release.promise;
+    }
+    const entries = [saved, outside, declared].filter((row) => !ids || ids.includes(row.provider));
+    return snapshot(entries, { staticEntries: [declared] });
+  });
+  const pick = createPicker(config, { preparedOnly: true });
+  await prepareOwner(config);
+  expectModels(await pick(), [outside]);
+  const original = mocks.pluginMetadataSnapshot.index;
+  try {
+    mocks.pluginMetadataSnapshot.index = { ...original, policyHash: "replacement" };
+    await publish(config);
+    const owner = readSnapshot(fixture.agentInput("pro", config))!;
+    const refresh = owner.loadFullModelCatalog!({ changedOnly: true });
+    const pending = await withinTest(pick(), signal);
+    release.resolve();
+    await refresh;
+    expect.soft(worker.mock.calls).toEqual([[undefined], [["custom", "outside"]]]);
+    for (const response of [pending, await pick()]) {
+      expect.soft(response.mock.calls).toEqual([[true, modelsResult([outside]), undefined]]);
+    }
+  } finally {
+    release.resolve();
+    mocks.pluginMetadataSnapshot.index = original;
+  }
+});
+
 it("defers native discovery until agent catalog demand and reacquires retired observations", async () => {
   const agentIds = ["default", "pro", "unused"];
   mocks.configuredAgentIds = agentIds;
