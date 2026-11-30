@@ -80,6 +80,7 @@ describe("ModelRegistry generated catalog description", () => {
               pluginCatalogs: [
                 {
                   pluginId,
+                  liveProviderIds: [provider],
                   contents: JSON.stringify({
                     generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
                     providers: {

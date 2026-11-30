@@ -39,6 +39,7 @@ import {
   withPluginModelCatalogAuthObservations,
 } from "./plugin-model-catalog-auth.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
+import { mergePluginModelCatalogListings } from "./plugin-model-catalog-listings.js";
 import { repairPluginModelCatalogTransportMetadata } from "./plugin-model-catalog-repair.js";
 import {
   decodePluginModelCatalogRelativePathPluginId,
@@ -51,6 +52,8 @@ const log = createSubsystemLogger("agents/models-config");
 type ModelsConfigInput = OpenClawConfig | (() => Promise<CapturedRuntimeConfigRead>);
 
 type EnsureOpenClawModelsJsonOptions = {
+  credentials?: PreparedModelsConfigContext["credentials"];
+  authStore?: AuthProfileStore;
   env?: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   preparedStaticProviderCatalog?: PreparedProviderStaticCatalog;
@@ -61,14 +64,13 @@ type EnsureOpenClawModelsJsonOptions = {
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
 };
 
-type PlanOpenClawModelsJsonSourceOptions = EnsureOpenClawModelsJsonOptions & {
-  authStore?: AuthProfileStore;
-};
+type PlanOpenClawModelsJsonSourceOptions = EnsureOpenClawModelsJsonOptions;
 
 type PlannedOpenClawModelsJsonSource = Readonly<{
   agentDir: string;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
+  pluginCatalogWrites?: Record<string, string>;
 }>;
 
 const MODELS_JSON_READY_CACHE_LIMIT = 128;
@@ -233,6 +235,7 @@ async function prepareModelsConfigContext(
     });
   return {
     cfg,
+    credentials: options.credentials,
     discoveryAuthConfig: resolved.discoveryAuthConfig,
     // Native readiness belongs to the captured auth inputs, not the catalog's env clone.
     discoveryAuthEnv: options.env ?? ambientEnv,
@@ -248,6 +251,23 @@ async function prepareModelsConfigContext(
     providerDiscoveryEntriesOnly: options.providerDiscoveryEntriesOnly === true,
     onProviderCatalogOutcome: options.onProviderCatalogOutcome,
   };
+}
+
+function projectPlannedCatalogs(
+  existing: readonly PersistedPluginModelCatalog[],
+  fresh: readonly PersistedPluginModelCatalog[],
+): PersistedPluginModelCatalog[] {
+  const byPlugin = new Map(existing.map((saved) => [saved.pluginId, saved]));
+  for (const live of fresh) {
+    const saved = byPlugin.get(live.pluginId);
+    byPlugin.set(
+      live.pluginId,
+      saved
+        ? { ...live, contents: mergePluginModelCatalogListings(saved.contents, live.contents) }
+        : live,
+    );
+  }
+  return [...byPlugin.values()];
 }
 
 /** Ensures models.json and the agent SQLite catalog cache are current. */
@@ -286,15 +306,16 @@ export async function ensureOpenClawModelsJsonWithInput(
 
   // Keep publication payloads local; ready-cache promises retain only completion.
   let publishedSource: Omit<PlannedOpenClawModelsJsonSource, "agentDir"> | undefined;
+  let savedCatalogs: readonly PersistedPluginModelCatalog[] | undefined;
   const pending = MODELS_JSON_STATE.writeQueue.enqueue(targetPath, async () => {
     const existingModelsFile = await readExistingModelsFile(targetPath);
     const authSnapshot = await capturePluginModelCatalogAuth(agentDir, context.env);
     const plan = await withPluginModelCatalogAuthObservations(authSnapshot, async () =>
       planOpenClawModelsJson({
         context,
+        authStore: options.authStore,
         existingRaw: existingModelsFile.raw,
         existingParsed: existingModelsFile.parsed,
-        pluginCatalogs: await loadPersistedPluginModelCatalogs(agentDir, undefined, context.env),
       }),
     );
 
@@ -316,15 +337,18 @@ export async function ensureOpenClawModelsJsonWithInput(
       ? await replacePersistedPluginModelCatalogs({
           agentDir,
           pluginCatalogWrites: plan.pluginCatalogWrites,
+          mergeListings: context.cfg.models?.mode !== "replace",
+          sourceConfig: context.sourceConfigForSecrets,
           authSnapshot,
           env: context.env,
         })
       : undefined;
     if (publication) {
+      savedCatalogs = publication.catalogs;
       publishedSource = {
         modelsJsonContents:
           plan.action === "write" ? plan.contents : existingModelsFile.raw || null,
-        pluginCatalogs: publication.catalogs,
+        pluginCatalogs: projectPlannedCatalogs(publication.catalogs, plan.livePluginCatalogs ?? []),
       };
     }
     // Logged once per catalog change, not per catalog load, so the skip stays visible without repeating.
@@ -346,10 +370,7 @@ export async function ensureOpenClawModelsJsonWithInput(
   try {
     await pending;
     if (cacheKey && readyCache.get(cacheKey) === pending) {
-      const refreshedFingerprint = await buildModelsJsonFingerprint(
-        context,
-        publishedSource?.pluginCatalogs,
-      );
+      const refreshedFingerprint = await buildModelsJsonFingerprint(context, savedCatalogs);
       const refreshedCacheKey = modelsJsonReadyCacheKey(targetPath, refreshedFingerprint);
       // Fingerprinting yields: an evicted request must not replace a newer waiter.
       if (readyCache.get(cacheKey) === pending && refreshedCacheKey !== cacheKey) {
@@ -392,16 +413,14 @@ export async function planOpenClawModelsJsonSourceWithInput(
     ...(authStore ? { authStore } : {}),
     existingRaw: existingModelsFile.raw,
     existingParsed: existingModelsFile.parsed,
-    pluginCatalogs: existingPluginCatalogs,
   });
   return {
     agentDir,
     modelsJsonContents: plan.action === "write" ? plan.contents : existingModelsFile.raw || null,
-    // Planned writes share the writer's complete-replacement contract, including intentional
-    // stale-catalog deletion. Only a non-authoritative plan omits this field.
-    pluginCatalogs:
-      plan.pluginCatalogWrites === undefined
-        ? existingPluginCatalogs
-        : materializePlannedPluginCatalogs(plan.pluginCatalogWrites),
+    pluginCatalogs: projectPlannedCatalogs(
+      context.cfg.models?.mode === "replace" ? [] : existingPluginCatalogs,
+      plan.livePluginCatalogs ?? materializePlannedPluginCatalogs(plan.pluginCatalogWrites ?? {}),
+    ),
+    pluginCatalogWrites: plan.pluginCatalogWrites,
   };
 }

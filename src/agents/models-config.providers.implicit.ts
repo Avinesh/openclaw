@@ -85,6 +85,7 @@ type ImplicitProviderParams = {
   sourceModelFields?: SourceModelFields;
   /** Filled with the plugin whose discovery produced each provider id, hook aliases included. */
   discoveredProviderPluginIds?: Map<string, string>;
+  onAcceptedListing?: (provider: string, pluginId: string, authStore: AuthProfileStore) => void;
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
@@ -242,6 +243,7 @@ async function resolvePluginImplicitProviders(
           `${provider.pluginId ?? ""}\0${normalizeProviderId(provider.id)}`,
         );
         const outcomes: ProviderCatalogOutcome[] = [];
+        let freshListing = false;
         const normalizedResult = await withProviderCatalogExpiry(
           async () => {
             let result;
@@ -263,6 +265,8 @@ async function resolvePluginImplicitProviders(
                   ctx.providerDiscoveryTimeoutMs ?? resolveLiveProviderCatalogTimeoutMs(ctx.env),
               });
             }
+            freshListing =
+              Boolean(result) || (useStaticCatalog && !hasRuntimeProviderCatalog(provider));
             if (useStaticCatalog || (!result && provider.staticCatalog)) {
               if (preparedStatic && !preparedStatic.failed) {
                 return preparedStatic.providerConfigs;
@@ -289,7 +293,14 @@ async function resolvePluginImplicitProviders(
           },
           (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
         );
-        return { provider, normalizedResult, includeProvider, outcomes };
+        return {
+          provider,
+          pluginId: provider.pluginId ?? manifest?.id,
+          normalizedResult,
+          includeProvider,
+          outcomes,
+          freshListing,
+        };
       }),
     });
     // Settle admitted hooks before propagating failure; completion order must not change
@@ -301,7 +312,7 @@ async function resolvePluginImplicitProviders(
       if (!result) {
         continue;
       }
-      const { provider, normalizedResult, includeProvider, outcomes } = result;
+      const { provider, pluginId, normalizedResult, includeProvider, outcomes } = result;
       for (const outcome of outcomes) {
         ctx.onProviderCatalogOutcome?.(outcome);
       }
@@ -339,8 +350,17 @@ async function resolvePluginImplicitProviders(
           env: ctx.env,
           profileApiKey: undefined,
         });
-        if (provider.pluginId) {
-          ctx.discoveredProviderPluginIds?.set(normalizeProviderId(providerId), provider.pluginId);
+        if (pluginId) {
+          ctx.discoveredProviderPluginIds?.set(normalizeProviderId(providerId), pluginId);
+          if (
+            result.freshListing &&
+            !outcomes.some(
+              (outcome) =>
+                normalizeProviderId(outcome.provider) === providerId && outcome.status !== "ready",
+            )
+          ) {
+            ctx.onAcceptedListing?.(providerId, pluginId, ctx.authStore);
+          }
         }
       }
     }

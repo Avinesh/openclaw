@@ -23,7 +23,10 @@ function registryFor(
   });
   return ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "/synthetic/models.json", {
     modelsJsonContents: source === "authored" ? contents : '{"providers":{}}',
-    pluginCatalogs: source === "generated" ? [{ pluginId: "fixture", contents }] : [],
+    pluginCatalogs:
+      source === "generated"
+        ? [{ pluginId: "fixture", contents, liveProviderIds: [provider] }]
+        : [],
     pluginMetadataSnapshot: pluginOwnerSnapshot(provider, "fixture"),
   });
 }

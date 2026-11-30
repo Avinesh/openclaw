@@ -1,5 +1,7 @@
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { LEGACY_SECRETREF_ENV_MARKER_PREFIX, parseSecretRef } from "../config/types.secrets.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   withCanonicalAuthProfileCredentialObserver,
@@ -20,6 +22,24 @@ export type PluginModelCatalogAuthSnapshot = Array<{
   kind: "agent" | "shared-state";
   credentials: Record<string, string[]>;
 }>;
+
+export function configuredPluginModelCatalogCredentialCopies(config?: OpenClawConfig): string[] {
+  // Authored values and their env markers already have a recovery source outside the cache.
+  return Object.values(config?.models?.providers ?? {}).flatMap((provider) =>
+    [
+      provider.apiKey,
+      ...Object.values(provider.headers ?? {}),
+      ...(provider.models ?? []).flatMap((model) => Object.values(model.headers ?? {})),
+    ].flatMap((value) => {
+      const ref = parseSecretRef(value, config?.secrets?.defaults);
+      return ref?.source === "env"
+        ? [ref.id, LEGACY_SECRETREF_ENV_MARKER_PREFIX + ref.id]
+        : typeof value === "string"
+          ? [value]
+          : [];
+    }),
+  );
+}
 
 export function pluginModelCatalogCredentialValues(
   credential: AuthProfileCredential | undefined,

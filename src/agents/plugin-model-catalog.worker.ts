@@ -35,6 +35,8 @@ export type PluginModelCatalogCredentialOperations = {
   "catalog.replace": {
     input: {
       planned: Array<[string, string]>;
+      mergeListings?: boolean;
+      configuredCopies?: string[];
       authSnapshot?: PluginModelCatalogAuthSnapshot;
       env: NodeJS.ProcessEnv;
     };
@@ -87,6 +89,9 @@ function pruneRemovedProviderCatalogEntriesInDatabase(params: {
         normalizePluginProviderBaseUrl(provider.baseUrl) === normalizedBaseUrl
       ) {
         delete catalog.providers[providerId];
+        if (isRecord(catalog.listingFingerprints)) {
+          delete catalog.listingFingerprints[providerId];
+        }
         removed = true;
       }
     }
@@ -172,6 +177,15 @@ export function bindSqliteWorkerBackend(
           return replacePluginModelCatalogEntriesInDatabase({
             database: context.database,
             planned: new Map(planned),
+            mergeListings: command.input.mergeListings,
+            recoverableKeys:
+              authSnapshot &&
+              new Set([
+                ...(command.input.configuredCopies ?? []),
+                ...authSnapshot
+                  .flatMap(({ credentials }) => Object.values(credentials).flat())
+                  .filter((key) => !removedCredentials?.has(key)),
+              ]),
             removedCredentials,
             updatedAt: Date.now(),
           });

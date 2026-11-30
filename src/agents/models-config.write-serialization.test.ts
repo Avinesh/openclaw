@@ -196,10 +196,7 @@ it("prunes after pending discovery publishes", async ({ agentDir }) => {
   const pruned = catalog({});
   const expected = [{ pluginId: "ollama", contents: pruned }];
   expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual(expected);
-  planOpenClawModelsJsonMock.mockImplementationOnce(async ({ pluginCatalogs }) => {
-    expect(pluginCatalogs).toEqual(expected);
-    return { action: "noop", pluginCatalogWrites: catalogWrites("ollama", pruned) };
-  });
+  planOpenClawModelsJsonMock.mockResolvedValueOnce({ action: "noop", pluginCatalogWrites: {} });
   const next = await ensureOpenClawModelsJson({}, agentDir);
   expect(next.publishedSource?.pluginCatalogs).toEqual(expected);
 });
@@ -373,13 +370,13 @@ it("writes plugin catalogs into SQLite, not files", async ({ agentDir }) => {
   await expect(fs.access(path.join(agentDir, "plugins"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("removes stale plugin catalogs from SQLite", async ({ agentDir }) => {
+it("removes stale plugin catalogs from SQLite in replace mode", async ({ agentDir }) => {
   await publishCatalog(agentDir, "old-provider", `${catalog({})}\n`);
   planOpenClawModelsJsonMock.mockResolvedValue({ action: "noop", pluginCatalogWrites: {} });
   await fs.mkdir(agentDir, { recursive: true });
   await fs.writeFile(path.join(agentDir, "models.json"), emptyModelsJson);
 
-  const result = await ensureOpenClawModelsJson({}, agentDir);
+  const result = await ensureOpenClawModelsJson({ models: { mode: "replace" } }, agentDir);
 
   expect(result.publishedSource?.pluginCatalogs).toEqual([]);
   expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual([]);
@@ -407,10 +404,7 @@ it("plans persisted bytes without repair or fingerprint churn", async ({ agentDi
   } finally {
     database.close();
   }
-  planOpenClawModelsJsonMock.mockImplementation(async ({ pluginCatalogs }) => {
-    expect(pluginCatalogs).toEqual([{ pluginId: "nvidia", contents: malformed }]);
-    return { action: "skip" };
-  });
+  planOpenClawModelsJsonMock.mockResolvedValue({ action: "skip" });
 
   await ensureOpenClawModelsJson({}, agentDir);
   const unchanged = readRawCatalogCacheRow(agentDir, "nvidia");

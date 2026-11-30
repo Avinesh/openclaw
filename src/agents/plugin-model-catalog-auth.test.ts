@@ -169,3 +169,29 @@ it("returns committed rows when credential stripping skips invalid planned catal
         .get("plugin-model-catalog-v1", "null-row"),
     ).toEqual({ value_json: null });
   }));
+
+it("does not replace an unqualified listing's last recoverable key with a fresh listing", () =>
+  withOpenClawTestState({ label: "catalog-legacy-key" }, async (state) => {
+    const agentDir = state.agentDir();
+    const plugin = encode("fixture");
+    const legacy = JSON.stringify({
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: { fixture: { apiKey: "legacy-catalog-only-key", models: [] } },
+    });
+    const current = JSON.stringify({
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: { fixture: { models: [] } },
+      listingFingerprints: { fixture: "current-binding" },
+    });
+    await replaceCatalogs({ agentDir, pluginCatalogWrites: { [plugin]: legacy } });
+    const result = await replaceCatalogs({
+      agentDir,
+      mergeListings: true,
+      authSnapshot: [],
+      pluginCatalogWrites: { [plugin]: current },
+    });
+    expect(result).toEqual({
+      changed: false,
+      catalogs: [{ pluginId: "fixture", contents: legacy }],
+    });
+  }));

@@ -645,13 +645,17 @@ export function createPreparedModelCatalogWorker(
       const { input, env } = params.agentFacts;
       const saveCatalogs = input.readOnly
         ? undefined
-        : await preparePluginModelCatalogSave(input.agentDir, env);
+        : await preparePluginModelCatalogSave(
+            input.agentDir,
+            env,
+            workerInput.sourceConfigForSecrets,
+          );
       const message = await request({ kind: "catalog", providerIds, refresh }, onRecovery);
       if (message.kind !== "catalog") {
         throw new Error("prepared model catalog worker returned an auth refresh result");
       }
-      if (saveCatalogs) {
-        await saveCatalogs(message.pluginCatalogs);
+      if (saveCatalogs && message.pluginCatalogWrites) {
+        await saveCatalogs(message.pluginCatalogWrites, input.config.models?.mode !== "replace");
         assertCurrent();
       }
       const modelCatalog = markPreparedModelCatalogFull(message.snapshot);

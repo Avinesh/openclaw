@@ -30,6 +30,7 @@ import { ensureOpenClawModelsJson } from "./models-config.js";
 import * as modelsPlan from "./models-config.plan.js";
 import * as implicitCatalog from "./models-config.providers.implicit.js";
 import * as catalogAuth from "./plugin-model-catalog-auth.js";
+import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
 import * as catalogReads from "./plugin-model-catalog-read.js";
 import {
   encodePluginModelCatalogRelativePath,
@@ -71,9 +72,10 @@ const model = (id: string) =>
 const providerConfig = (provider: ModelProviderConfig): OpenClawConfig => ({
   models: { providers: { [providerId]: provider } },
 });
-const catalogJson = (provider: ModelProviderConfig, generated = false) =>
+const catalogJson = (provider: ModelProviderConfig, generated = false, binding?: string) =>
   JSON.stringify({
     ...(generated ? { generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY } : {}),
+    ...(binding ? { listingFingerprints: { [providerId]: binding } } : {}),
     providers: { [providerId]: provider },
   });
 const registryFrom = (options: Parameters<typeof ModelRegistry.create>[2]) =>
@@ -144,13 +146,26 @@ function fixture(mode: "merge" | "replace" = "merge") {
   return { facts, generation, configured, staticConfig, modelsJsonContents };
 }
 
-function persistedFixture() {
+function persistedFixture(configuredSource = true) {
   const prepared = fixture();
   const { facts, configured } = prepared;
   const agentDir = facts.input.agentDir;
   const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(agentDir, "state") };
   facts.env = env;
-  facts.input = { ...facts.input, env, readOnly: true };
+  facts.input = {
+    ...facts.input,
+    env,
+    readOnly: true,
+    config: configuredSource ? facts.input.config : {},
+  };
+  facts.authStore = {
+    version: 1,
+    profiles: {
+      [providerId + ":default"]: { type: "api_key", provider: providerId, key: "synthetic-key" },
+    },
+  };
+  facts.credentials = { [providerId]: { type: "api_key", key: "synthetic-key" } };
+  facts.templateAuthStorage = AuthStorage.inMemory(facts.credentials);
   facts.configuredGeneratedCatalogPluginIds = [pluginId];
   const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
   createCurrentOpenClawAgentDatabaseFixtures(path.join(agentDir, "template.sqlite"), [
@@ -159,7 +174,19 @@ function persistedFixture() {
   const catalogs = [
     {
       pluginId,
-      contents: catalogJson({ ...configured, models: [model("persisted-only")] }, true),
+      contents: catalogJson(
+        { ...configured, models: [model("persisted-only")] },
+        true,
+        getPluginModelCatalogBinding({
+          provider: providerId,
+          pluginId,
+          config: facts.input.config,
+          metadata,
+          env,
+          authStore: facts.authStore,
+          credentials: facts.credentials,
+        }),
+      ),
     },
   ];
   const database = new DatabaseSync(databasePath);
@@ -196,15 +223,17 @@ describe("prepared catalog source composition", () => {
   it.each([true, false])(
     "admits persisted-only models only with current credentials (%s)",
     async (authenticated) => {
-      const { facts, generation } = persistedFixture();
+      const { facts, generation } = persistedFixture(false);
       await using cache = createPluginCache();
       bindPluginMetadataSnapshotCache(generation.pluginMetadataSnapshot, cache);
-      facts.input = { ...facts.input, config: {} };
       facts.providerIds = [];
       const credentials: AgentCredentialMap = authenticated
         ? { [providerId]: { type: "api_key", key: "synthetic-key" } }
         : {};
       facts.credentials = credentials;
+      if (!authenticated) {
+        facts.authStore = { version: 1, profiles: {} };
+      }
       facts.templateAuthStorage = AuthStorage.inMemory(credentials);
       vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
         store: facts.authStore,
@@ -592,7 +621,7 @@ describe("prepared catalog source composition", () => {
       const registry = registryFrom({
         config: providerConfig(generated ? { ...configured, ...current } : configured),
         modelsJsonContents: generated ? null : contents,
-        pluginCatalogs: generated ? [{ pluginId, contents }] : [],
+        pluginCatalogs: generated ? [{ pluginId, contents, liveProviderIds: [providerId] }] : [],
       });
       for (const id of ids) {
         const selected = registry.find(providerId, id)!;

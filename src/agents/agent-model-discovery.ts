@@ -14,11 +14,12 @@ import type {
   PersistedPluginModelCatalog,
 } from "./plugin-model-catalog.js";
 import { AuthStorage } from "./sessions/auth-storage.core.js";
+import type { ModelRegistryCatalogAuth } from "./sessions/model-registry-sources.js";
 import { ModelRegistry } from "./sessions/model-registry.core.js";
 
 const CAPTURED_MODELS_JSON_SOURCE_PATH = "captured:models.json";
 
-type DiscoverModelsOptions = {
+type DiscoverModelsOptions = ModelRegistryCatalogAuth & {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
@@ -40,6 +41,7 @@ type DiscoverCapturedModelsOptions = Omit<
 
 function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
   const pluginMetadataSnapshot = resolveModelPluginMetadataSnapshot({
+    env: options?.env,
     ...(options?.config ? { config: options.config } : {}),
     ...(options?.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: options.pluginMetadataSnapshot }
@@ -49,6 +51,9 @@ function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
   });
   return {
     config: options?.config,
+    env: options?.env,
+    authStore: options?.authStore,
+    credentials: options?.credentials,
     ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
     ...(options?.includePluginCatalogs !== undefined
       ? { includePluginCatalogs: options.includePluginCatalogs }

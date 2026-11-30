@@ -10,8 +10,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
-import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
-import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
 import { parseModelCatalogJson } from "../model-catalog-json.js";
 import { resolveModelPluginMetadataSnapshot } from "../model-discovery-context.js";
 import {
@@ -62,6 +60,7 @@ import {
   readGeneratedPluginModelCatalogProviders,
   readModelRegistryPluginCatalogs,
   type RegistryProviderSources,
+  type ModelRegistryCatalogAuth,
   type ResolvedRequestAuth,
 } from "./model-registry-sources.js";
 import type { ProviderConfigInput } from "./provider-config.js";
@@ -72,7 +71,7 @@ export type { ResolvedRequestAuth } from "./model-registry-sources.js";
 
 const log = createSubsystemLogger("agents/model-registry");
 
-type ModelRegistryOptions = {
+type ModelRegistryOptions = ModelRegistryCatalogAuth & {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
@@ -105,6 +104,7 @@ export class ModelRegistry {
   private modelsJsonPath: string | undefined;
   private modelsJsonContents: string | null | undefined;
   private pluginCatalogs: readonly PersistedPluginModelCatalog[] | undefined;
+  private readonly catalogAuth: ModelRegistryCatalogAuth;
   private readonly excludeGeneratedProviderIds: ReadonlySet<string>;
   private pluginCatalogReadError: string | undefined;
   private readonly reloadPluginCatalogs: boolean;
@@ -113,10 +113,7 @@ export class ModelRegistry {
   private includePluginCatalogs = true;
   private baseCatalogSnapshot: ModelRegistryCatalogSnapshot | undefined;
   private sourceSnapshot: ModelRegistryCatalogSnapshot | undefined;
-  private modelScope?: {
-    source: Model[];
-    index: number;
-  };
+  private modelScope?: { source: Model[]; index: number };
 
   private constructor(
     authStorage: AuthStorage,
@@ -126,6 +123,8 @@ export class ModelRegistry {
     preparedCatalogs?: { catalogs: readonly PersistedPluginModelCatalog[]; error?: string },
   ) {
     this.authStorage = authStorage;
+    const { authStore, credentials, env } = options;
+    this.catalogAuth = { authStore, credentials, env };
     this.config = options.config ?? options.sourceSnapshot?.config;
     this.excludeGeneratedProviderIds = new Set(options.excludeGeneratedProviderIds);
     this.includePluginCatalogs = options.includePluginCatalogs !== false;
@@ -163,6 +162,7 @@ export class ModelRegistry {
     this.staticProviderConfigs = options.staticProviderConfigs;
     this.pluginMetadataSnapshot = resolveModelPluginMetadataSnapshot({
       config: this.config,
+      env: options.env,
       ...(options.pluginMetadataSnapshot
         ? { pluginMetadataSnapshot: options.pluginMetadataSnapshot }
         : {}),
@@ -282,6 +282,7 @@ export class ModelRegistry {
     if (this.reloadPluginCatalogs && this.modelsJsonPath) {
       const prepared = await readModelRegistryPluginCatalogs(this.modelsJsonPath, {
         config: this.config,
+        env: this.catalogAuth.env,
         modelsJsonContents: this.modelsJsonContents,
       });
       this.pluginCatalogs = prepared.catalogs;
@@ -453,6 +454,7 @@ export class ModelRegistry {
         `sqlite:plugin-model-catalog/${pluginCatalog.pluginId}`,
         {
           catalogPluginId: pluginCatalog.pluginId,
+          liveProviderIds: pluginCatalog.liveProviderIds,
           contents: pluginCatalog.contents,
           includePluginCatalogs: false,
           requireGeneratedCatalog: true,
@@ -470,6 +472,7 @@ export class ModelRegistry {
     modelsJsonPath: string,
     options: {
       catalogPluginId?: string;
+      liveProviderIds?: readonly string[];
       contents?: string;
       includePluginCatalogs?: boolean;
       requireGeneratedCatalog?: boolean;
@@ -505,14 +508,9 @@ export class ModelRegistry {
         options.requireGeneratedCatalog === true
           ? readGeneratedPluginModelCatalogProviders({
               catalogPluginId: options.catalogPluginId,
+              liveProviderIds: options.liveProviderIds,
+              ...this.catalogAuth,
               config: this.config,
-              isProviderAvailable: (providerId) =>
-                this.authStorage.hasAuth(normalizeProviderId(providerId)) ||
-                hasUsableCustomProviderApiKey(this.config, providerId) ||
-                resolveManagedSecretRefRuntimeProviderAuth({
-                  cfg: this.config,
-                  provider: providerId,
-                }) !== undefined,
               parsedCatalog: parsed,
               pluginMetadataSnapshot: this.pluginMetadataSnapshot,
               providers: parsed.providers,

@@ -70,7 +70,11 @@ export async function prepareScopedReadOnlyModelCatalog(
 }
 
 export async function prepareAgentCatalogSource(
-  agentFacts: Pick<PreparedModelRuntimeAgentFacts, "input" | "env" | "providerIds">,
+  agentFacts: Pick<
+    PreparedModelRuntimeAgentFacts,
+    "input" | "env" | "providerIds" | "credentials"
+  > &
+    Partial<Pick<PreparedModelRuntimeAgentFacts, "authStore">>,
   pluginGeneration: Pick<
     PreparedModelRuntimePluginGeneration,
     "pluginMetadataSnapshot" | "pluginRegistry" | "preparedStaticProviderCatalog"
@@ -104,6 +108,8 @@ export async function prepareAgentCatalogSource(
         (left.profileId ?? "").localeCompare(right.profileId ?? ""),
     );
   const options = {
+    credentials: agentFacts.credentials,
+    authStore: sourceOptions.authStore ?? agentFacts.authStore,
     pluginMetadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
     providerDiscoveryProviderIds: sourceOptions.providerDiscoveryProviderIds ?? providerIds,
     ...(pluginGeneration.preparedStaticProviderCatalog
@@ -125,11 +131,11 @@ export async function prepareAgentCatalogSource(
     if (!persist) {
       const source = await planOpenClawModelsJsonSourceWithInput(input.config, input.agentDir, {
         ...options,
-        ...(sourceOptions.authStore ? { authStore: sourceOptions.authStore } : {}),
       });
       return {
         modelsJsonContents: source.modelsJsonContents,
         pluginCatalogs: source.pluginCatalogs,
+        pluginCatalogWrites: source.pluginCatalogWrites,
         providerOutcomes: resultOutcomes(),
       };
     }

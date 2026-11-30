@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { replacePersistedPluginModelCatalogs } from "../plugin-model-catalog.js";
 
@@ -71,25 +72,16 @@ export function pluginOwnerSnapshotEntries(
 ) {
   // The registry only trusts generated provider catalogs that are still owned by
   // an enabled plugin in the current metadata snapshot.
+  const snapshot = createPluginMetadataSnapshotFixture({
+    plugins: entries.map(({ pluginId, providerId }) => ({ id: pluginId, providers: [providerId] })),
+  });
   return {
+    ...snapshot,
     index: {
-      plugins: entries.map((entry) => ({
-        pluginId: entry.pluginId,
-        enabled: entry.enabled ?? true,
-      })),
-    },
-    normalizePluginId: (id: string) => id,
-    owners: {
-      channels: new Map(),
-      channelConfigs: new Map(),
-      providers: new Map(entries.map((entry) => [entry.providerId, [entry.pluginId]])),
-      modelCatalogProviders: new Map(entries.map((entry) => [entry.providerId, [entry.pluginId]])),
-      cliBackends: new Map(),
-      setupProviders: new Map(),
-      commandAliases: new Map(),
-      contracts: new Map(),
-      providerAuthContributions: [],
-      modelIdNormalizationPolicies: new Map(),
+      ...snapshot.index,
+      plugins: snapshot.index.plugins.map((plugin, index) =>
+        Object.assign({}, plugin, { enabled: entries[index]!.enabled ?? true }),
+      ),
     },
   };
 }

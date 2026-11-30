@@ -59,7 +59,7 @@ const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 /** Builds complete inventory before generation-specific runtime capability projection. */
 export async function prepareFullCatalogFacts(
   agentFacts: Parameters<typeof completeConfiguredRuntimeModels>[0] &
-    Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials">,
+    Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials" | "authStore">,
   pluginGeneration: Pick<
     PreparedModelRuntimePluginGeneration,
     | "pluginMetadataSnapshot"
@@ -84,6 +84,9 @@ export async function prepareFullCatalogFacts(
     );
     let templateModelRegistry = await discoverModelsAsync(templateAuthStorage, input.agentDir, {
       config: input.config,
+      env,
+      authStore: agentFacts.authStore,
+      credentials: agentFacts.credentials,
       ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
       pluginMetadataSnapshot,
       ...(catalogMode === "static" ? { normalizeModels: false } : {}),

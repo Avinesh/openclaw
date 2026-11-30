@@ -172,8 +172,7 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
           preparedModelRuntime: runtime,
         });
       // v2026.10.7 (157d8c2bc3ea) persisted this generated-catalog shape without
-      // inference. Keep its rows/settings readable, but do not invent a chat grant
-      // until the normal credential-scoped discovery refresh supplies one.
+      // inference or an account binding. Do not import the old account's row or grant.
       const retainedAuth = AuthStorage.inMemory({});
       const retainedRegistry = ModelRegistry.create(retainedAuth, "captured:retained-clawrouter", {
         config: cfg,
@@ -205,11 +204,7 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
           },
         ],
       });
-      expect(retainedRegistry.find("clawrouter", modelId)).toMatchObject({
-        id: modelId,
-        contextWindow: 200_000,
-        maxTokens: 32_768,
-      });
+      expect(retainedRegistry.find("clawrouter", modelId)).toBeUndefined();
       const retained = prepareCapturedRuntimeFacts({
         agentFacts: {
           input: { config: cfg },
@@ -285,7 +280,7 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
           config,
           pluginMetadataSnapshot: lease.snapshot.metadataSnapshot,
           modelsJsonContents: null,
-          pluginCatalogs: [{ pluginId: "clawrouter", contents }],
+          pluginCatalogs: [{ pluginId: "clawrouter", contents, liveProviderIds: ["clawrouter"] }],
         });
         const captured = prepareCapturedRuntimeFacts({
           agentFacts: {

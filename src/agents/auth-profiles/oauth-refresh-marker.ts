@@ -137,7 +137,7 @@ export function isSameOAuthRefreshGeneration(params: {
 }
 
 /** The same secret-free generation identity for a credential and its durable fence. */
-function readOAuthRefreshGenerationDigest(params: {
+export function readOAuthRefreshGenerationDigest(params: {
   profileId: string;
   credential: OAuthCredential;
 }): string {

@@ -48,6 +48,7 @@ import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import * as modelCatalog from "./model-catalog.js";
+import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
 import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
@@ -399,11 +400,30 @@ async function selectPersistedModel(fixture: ReturnType<typeof createFixture>) {
     defaults: { model: { primary: "other/configured" }, workspace: fixture.input.workspaceDir },
   };
   fixture.inventoryParams.modelId = persistedId;
+  const credential = { type: "api_key" as const, key: "cold-inventory-account-key" };
+  const authStore = {
+    version: 1,
+    profiles: { [provider + ":default"]: { ...credential, provider } },
+  };
+  await fixture.state.writeAuthProfiles(authStore);
+  const fingerprint = getPluginModelCatalogBinding({
+    provider,
+    pluginId,
+    config: fixture.config,
+    env: process.env,
+    credentials: { [provider]: credential },
+    authStore,
+    metadata: resolvePluginMetadataSnapshot({
+      config: fixture.config,
+      workspaceDir: fixture.input.workspaceDir,
+    }),
+  });
   await replacePersistedPluginModelCatalogs({
     agentDir: fixture.input.agentDir,
     pluginCatalogWrites: {
       [encodePluginModelCatalogRelativePath(pluginId)]: JSON.stringify({
         generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        listingFingerprints: { [provider]: expectDefined(fingerprint, "bound fixture listing") },
         providers: {
           [provider]: {
             api: "openai-completions",

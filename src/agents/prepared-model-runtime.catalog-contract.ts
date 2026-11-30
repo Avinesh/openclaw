@@ -52,6 +52,7 @@ export type PreparedModelRuntimeCatalogSource = Readonly<{
   servingLimits?: ProviderServingContextLimits;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
+  pluginCatalogWrites?: Record<string, string>;
   providerOutcomes?: readonly ProviderCatalogOutcome[];
 }>;
 

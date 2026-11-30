@@ -1,5 +1,6 @@
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { canAccess } from "../../infra/path-existence.js";
@@ -7,10 +8,16 @@ import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
+import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
 import { filterGeneratedPluginModelCatalogProviders } from "../plugin-model-catalog.js";
 import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
+
+export type ModelRegistryCatalogAuth = Pick<
+  Parameters<typeof getPluginModelCatalogBinding>[0],
+  "authStore" | "credentials"
+> & { env?: NodeJS.ProcessEnv };
 
 export type RegistryProviderSources = Record<
   string,
@@ -84,7 +91,7 @@ function mergeCompat(
 
 export async function readModelRegistryPluginCatalogs(
   modelsJsonPath: string,
-  options: { config?: OpenClawConfig; modelsJsonContents?: string | null },
+  options: { config?: OpenClawConfig; modelsJsonContents?: string | null; env?: NodeJS.ProcessEnv },
 ): Promise<{ catalogs: readonly PersistedPluginModelCatalog[]; error?: string }> {
   if (
     options.config?.models?.mode === "replace" ||
@@ -94,7 +101,13 @@ export async function readModelRegistryPluginCatalogs(
     return { catalogs: [] };
   }
   try {
-    return { catalogs: await loadPersistedPluginModelCatalogs(dirname(modelsJsonPath)) };
+    return {
+      catalogs: await loadPersistedPluginModelCatalogs(
+        dirname(modelsJsonPath),
+        undefined,
+        options.env,
+      ),
+    };
   } catch (error) {
     return {
       catalogs: [],
@@ -176,8 +189,8 @@ export function projectProviderRequestConfig(config: {
 
 /**
  * Admits generated providers the catalog plugin still owns, then describes their listed models
- * with the effective catalog rows (bundled plus hosted). Read-time only: callers that persist
- * generated rows use the plain admission filter so stored rows stay as discovered.
+ * with the effective catalog rows (bundled plus hosted). Only this discovery's live rows or
+ * a saved listing with the same provider, source and account can supply inventory.
  *
  * The account listing alone decides which models exist: an unlisted catalog row is never added,
  * and a listed ID without a catalog row keeps its discovered values. For a listed ID with a catalog
@@ -197,8 +210,40 @@ export function readGeneratedPluginModelCatalogProviders<
       compat?: ModelCompatConfig;
     }[];
   },
->(params: Parameters<typeof filterGeneratedPluginModelCatalogProviders<T>>[0]): Record<string, T> {
+>(
+  params: Parameters<typeof filterGeneratedPluginModelCatalogProviders<T>>[0] &
+    ModelRegistryCatalogAuth & { liveProviderIds?: readonly string[] },
+): Record<string, T> {
+  const { catalogPluginId: pluginId, pluginMetadataSnapshot } = params;
+  if (!pluginId) {
+    return {};
+  }
   const providers = filterGeneratedPluginModelCatalogProviders(params);
+  const fingerprints = asOptionalRecord(
+    asOptionalRecord(params.parsedCatalog)?.listingFingerprints,
+  );
+  for (const key of Object.keys(providers)) {
+    const provider = normalizeProviderId(key);
+    if (params.liveProviderIds?.includes(provider)) {
+      continue;
+    }
+    const saved = fingerprints?.[provider];
+    if (
+      typeof saved !== "string" ||
+      saved !==
+        getPluginModelCatalogBinding({
+          provider,
+          pluginId,
+          metadata: pluginMetadataSnapshot,
+          config: params.config ?? {},
+          env: params.env ?? process.env,
+          authStore: params.authStore,
+          credentials: params.credentials,
+        })
+    ) {
+      delete providers[key];
+    }
+  }
   const plugin = params.pluginMetadataSnapshot?.manifestRegistry?.plugins.find(
     (candidate) => candidate.id === params.catalogPluginId,
   );

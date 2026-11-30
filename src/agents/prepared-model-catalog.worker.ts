@@ -60,7 +60,6 @@ import { replaceRuntimeAuthProfileStoreSnapshotsAsync } from "./auth-profiles/ru
 import { loadAuthProfileStoreForCatalogAsync } from "./auth-profiles/store-runtime.js";
 import { preserveResolvedSecretBackedCredentials } from "./auth-profiles/store.js";
 import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
-import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
@@ -318,6 +317,7 @@ async function runCatalogRequest(
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
     const exactAgentFacts = {
       ...value.catalogFacts,
+      authStore,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
@@ -488,12 +488,9 @@ async function runCatalogRequest(
     }
     // Saved catalogs seed the template registry. Every provider this plan saves publishes its
     // live rows, so an accepted empty listing withdraws the saved ones.
-    const plannedProviders = source.pluginCatalogs.flatMap(({ contents }) => {
-      // A merge with no discoveries reuses the stored catalog, including accepted JSONC.
-      // SAFETY: provider keys are read from the same catalog input as the model registry.
-      const catalog = parseModelCatalogJson(contents, true) as { providers?: object };
-      return Object.keys(catalog.providers ?? {});
-    });
+    const plannedProviders = source.pluginCatalogs.flatMap(
+      ({ liveProviderIds }) => liveProviderIds ?? [],
+    );
     for (const provider of [
       ...(facts.modelCatalog.providerOutcomes ?? []).map((outcome) => outcome.provider),
       ...plannedProviders,
@@ -518,7 +515,7 @@ async function runCatalogRequest(
       searchedProviderIds: exactAgentFacts.providerIds,
       runtimeModels,
       providerExpiries: source.providerExpiries ?? new Map(),
-      pluginCatalogs: source.pluginCatalogs,
+      pluginCatalogWrites: source.pluginCatalogWrites,
       configuredRuntimeModels: facts.configuredRuntimeModels,
       credentials: catalogCredentials,
       providerAuthLabels:

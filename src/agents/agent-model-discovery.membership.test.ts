@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { discoverModelsFromCapturedSources } from "./agent-model-discovery.js";
+import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "./plugin-model-catalog.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 
@@ -14,9 +15,14 @@ const generatedProvider = {
 const catalogOwner = { id: "catalog-owner", providers: ["fixture"] };
 function catalogs(
   providers: Record<string, typeof generatedProvider> = { fixture: generatedProvider },
+  options: { binding?: string; liveProviderIds?: string[] } = {},
 ) {
-  const contents = JSON.stringify({ generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers });
-  return [{ pluginId: "catalog-owner", contents }];
+  const contents = JSON.stringify({
+    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+    providers,
+    ...(options.binding ? { listingFingerprints: { fixture: options.binding } } : {}),
+  });
+  return [{ pluginId: "catalog-owner", contents, liveProviderIds: options.liveProviderIds }];
 }
 const deferredMetadata = createPluginMetadataSnapshotFixture({
   plugins: [{ ...catalogOwner, activation: { onStartup: false } }],
@@ -39,27 +45,36 @@ function authoredModel(id: string, name: string, contextWindow: number) {
   return { ...generatedProvider, models: [{ id, name, contextWindow }] };
 }
 
-it.each(["runtime", "configured"])("keeps a deferred catalog with a current %s key", (source) => {
-  const auth = AuthStorage.inMemory();
-  if (source === "runtime") {
-    auth.setRuntimeApiKey("fixture", "current-runtime-key");
-  }
-  const config =
-    source === "configured"
-      ? configured({ ...generatedProvider, apiKey: "current-configured-key", models: [] })
-      : {};
-  const registry = readCatalog(auth, { config });
-
+it("admits only this account's saved listing or this discovery's live rows", () => {
+  const config = configured({ ...generatedProvider, apiKey: "current-configured-key", models: [] });
+  const facts = { config, env: {}, credentials: {}, authStore: { version: 1, profiles: {} } };
+  const binding = getPluginModelCatalogBinding({
+    provider: "fixture",
+    pluginId: catalogOwner.id,
+    metadata: deferredMetadata,
+    ...facts,
+  });
+  const pluginCatalogs = catalogs(undefined, { binding });
+  const registry = readCatalog(AuthStorage.inMemory(), { ...facts, pluginCatalogs });
   expect(registry.find("fixture", "retained-model")).toMatchObject({
     name: "Generated model",
     contextWindow: 65536,
   });
 
-  if (source === "runtime") {
-    auth.removeRuntimeApiKey("fixture");
-    registry.refresh();
-    expect(registry.getAll()).toEqual([]);
-  }
+  const rotated = configured({ ...generatedProvider, apiKey: "other-configured-key", models: [] });
+  expect(
+    readCatalog(AuthStorage.inMemory(), {
+      ...facts,
+      config: rotated,
+      pluginCatalogs,
+    }).getAll(),
+  ).toEqual([]);
+  expect(readCatalog(AuthStorage.inMemory(), facts).getAll()).toEqual([]);
+  expect(
+    readCatalog(AuthStorage.inMemory(), {
+      pluginCatalogs: catalogs(undefined, { liveProviderIds: ["fixture"] }),
+    }).find("fixture", "retained-model"),
+  ).toBeDefined();
 });
 
 it("preserves authored rows independently of deferred generated membership", () => {
@@ -83,7 +98,10 @@ it("does not use an unowned provider's authentication to revive a deferred owner
   const registry = readCatalog(
     AuthStorage.inMemory({ unrelated: { type: "api_key", key: "unrelated-current-key" } }),
     {
-      pluginCatalogs: catalogs({ fixture: generatedProvider, unrelated: generatedProvider }),
+      pluginCatalogs: catalogs(
+        { fixture: generatedProvider, unrelated: generatedProvider },
+        { liveProviderIds: ["unrelated"] },
+      ),
     },
   );
 
@@ -93,6 +111,7 @@ it("does not use an unowned provider's authentication to revive a deferred owner
 it("excludes generated native inventory for a configured proxy endpoint", () => {
   const registry = readCatalog(AuthStorage.inMemory(), {
     config: configured({ baseUrl: "https://proxy.example/v1", models: [] }),
+    pluginCatalogs: catalogs(undefined, { liveProviderIds: ["fixture"] }),
     pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
       plugins: [
         {
@@ -113,11 +132,14 @@ it.each([
   { source: "https://fixture.example/v1", baseUrl: undefined, allowed: true },
   { source: "https://proxy.example/v1", baseUrl: undefined, allowed: false },
 ])(
-  "admits retained runtime inventory from $source for configured origin $baseUrl",
+  "admits runtime inventory from $source for configured origin $baseUrl",
   ({ source, baseUrl, allowed }) => {
     const registry = readCatalog(AuthStorage.inMemory(), {
       config: baseUrl ? configured({ baseUrl, models: [] }) : {},
-      pluginCatalogs: catalogs({ fixture: { ...generatedProvider, baseUrl: source } }),
+      pluginCatalogs: catalogs(
+        { fixture: { ...generatedProvider, baseUrl: source } },
+        { liveProviderIds: ["fixture"] },
+      ),
       pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
         plugins: [
           {

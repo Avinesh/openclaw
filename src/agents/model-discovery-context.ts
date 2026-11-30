@@ -32,6 +32,7 @@ export function resolveModelWorkspaceDir(
  */
 export function resolveModelPluginMetadataSnapshot(params: {
   allowWorkspaceScopedCurrent?: boolean;
+  env?: NodeJS.ProcessEnv;
   config?: OpenClawConfig;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
   workspaceDir?: string;
@@ -39,7 +40,7 @@ export function resolveModelPluginMetadataSnapshot(params: {
   if (params.pluginMetadataSnapshot) {
     return params.pluginMetadataSnapshot;
   }
-  const env = process.env;
+  const env = params.env ?? process.env;
   try {
     if (!params.config) {
       const current = getCurrentPluginMetadataSnapshot({

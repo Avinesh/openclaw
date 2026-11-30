@@ -7,6 +7,7 @@ import {
 import type { EngineConnection } from "../infra/sql-connection.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { chunkItems } from "../utils/chunk-items.js";
+import { mergePluginModelCatalogListings } from "./plugin-model-catalog-listings.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog-read.types.js";
 import { stripPluginModelCatalogCredentials } from "./plugin-model-catalog-repair.js";
 
@@ -57,6 +58,8 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
   planned: ReadonlyMap<string, string>;
   migrationPayloads?: ReadonlyMap<string, string>;
   deleteMissing?: boolean;
+  mergeListings?: boolean;
+  recoverableKeys?: ReadonlySet<string>;
   removedCredentials?: ReadonlySet<string>;
   updatedAt: number;
 }): PluginModelCatalogReplacement {
@@ -134,9 +137,14 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
     if (migrationPayload && existingMigrationPayloads?.get(pluginId) === migrationPayload) {
       continue;
     }
-    if (existingByPluginId.get(pluginId) !== contents) {
-      queueCacheEntry(PLUGIN_MODEL_CATALOG_CACHE_SCOPE, pluginId, contents);
-      existingByPluginId.set(pluginId, contents);
+    const previous = existingByPluginId.get(pluginId);
+    const published =
+      params.mergeListings && previous
+        ? mergePluginModelCatalogListings(previous, contents, params.recoverableKeys)
+        : contents;
+    if (previous !== published) {
+      queueCacheEntry(PLUGIN_MODEL_CATALOG_CACHE_SCOPE, pluginId, published);
+      existingByPluginId.set(pluginId, published);
       changed = true;
     }
     if (migrationPayload) {
@@ -145,7 +153,7 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
     }
   }
   upsertCacheEntry();
-  if (params.deleteMissing !== false) {
+  if (params.deleteMissing !== false && !params.mergeListings) {
     const removed = [...existingByPluginId.keys()].filter(
       (pluginId) => !params.planned.has(pluginId),
     );

@@ -26,7 +26,10 @@ import {
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
-import type { PluginModelCatalogAuthSnapshot } from "./plugin-model-catalog-auth.js";
+import {
+  configuredPluginModelCatalogCredentialCopies,
+  type PluginModelCatalogAuthSnapshot,
+} from "./plugin-model-catalog-auth.js";
 import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
 import {
   readLegacyPluginModelCatalog,
@@ -604,6 +607,8 @@ export function migrateLegacyPluginModelCatalogs(params: {
 export async function replacePersistedPluginModelCatalogs(params: {
   agentDir: string;
   pluginCatalogWrites: Readonly<Record<string, string>>;
+  mergeListings?: boolean;
+  sourceConfig?: OpenClawConfig;
   authSnapshot?: PluginModelCatalogAuthSnapshot;
   env?: NodeJS.ProcessEnv;
 }): Promise<PluginModelCatalogReplacement> {
@@ -635,6 +640,8 @@ export async function replacePersistedPluginModelCatalogs(params: {
       type: "catalog.replace",
       input: {
         planned: [...planned],
+        mergeListings: params.mergeListings,
+        configuredCopies: configuredPluginModelCatalogCredentialCopies(params.sourceConfig),
         authSnapshot: params.authSnapshot,
         env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
       },
@@ -722,7 +729,6 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
 /** Keeps generated catalog providers only when the catalog plugin still owns them. */
 export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   catalogPluginId?: string;
-  isProviderAvailable?: (providerId: string) => boolean;
   config?: OpenClawConfig;
   parsedCatalog?: unknown;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
@@ -738,7 +744,7 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   const plugin = params.pluginMetadataSnapshot.manifestRegistry?.plugins.find(
     (candidate) => candidate.id === params.catalogPluginId,
   );
-  const providers = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(params.providers).filter(
       ([providerId, provider]) =>
         resolvePluginModelCatalogOwnerPluginId({
@@ -754,10 +760,4 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
         }),
     ),
   );
-  // Captured auth, not the retained catalog's credentials, admits deferred inventory.
-  return plugin?.activation?.onStartup === false &&
-    params.isProviderAvailable &&
-    !Object.keys(providers).some(params.isProviderAvailable)
-    ? {}
-    : providers;
 }

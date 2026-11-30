@@ -20,6 +20,8 @@ import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
 } from "./models-config.providers.implicit.js";
+import { AuthStorage } from "./sessions/auth-storage.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
 
 const { discoverProviders } = vi.hoisted(() => ({ discoverProviders: vi.fn() }));
 vi.mock("../plugins/provider-discovery.js", async (importOriginal) => ({
@@ -179,12 +181,10 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
     const generated = planned.pluginCatalogs.find(({ pluginId }) => pluginId === "catalog-owner");
     assert(generated, "The refreshed plugin catalog must remain independently generated");
     const generatedProviders = JSON.parse(generated.contents).providers;
-    expect(generatedProviders.fixture).toMatchObject({
-      baseUrl: "https://persisted.example/v1",
-      apiKey: "persisted-plugin-key",
-    });
+    expect(generatedProviders.fixture.baseUrl).toBe(native.baseUrl);
+    expect(generated.contents).not.toContain("persisted-plugin-key");
     expect(ids(generatedProviders.fixture)).toEqual(["native-model", ...modelIds]);
-    expect(ids(generatedProviders["cached-fixture"])).toEqual(modelIds);
+    expect(generatedProviders["cached-fixture"]).toBeUndefined();
     expect(await fs.readFile(rootPath, "utf8")).toBe(rootContents);
     expect(loadPersistedPluginModelCatalogsReadOnly(agentDir)).toEqual(persistedCatalogs);
     rootContents = planned.modelsJsonContents;
@@ -244,17 +244,19 @@ it("does not recover a generated native endpoint over an authored custom provide
     models: [{ ...native.models[0]!, ...authored }],
   };
   discoverProviders.mockResolvedValue([discovery()]);
-  const planned = await planSource(
-    configForProviders({ fixture: explicit }),
-    agentDir,
-    discoveryParams(),
-  );
-  const catalog = planned.pluginCatalogs.find((entry) => entry.pluginId === "catalog-owner");
-  assert(catalog, "The source plan must contain the authored provider");
-  expect(JSON.parse(catalog.contents).providers.fixture).toMatchObject({
-    baseUrl: customProvider.baseUrl,
-    models: [authored],
+  const config = configForProviders({ fixture: explicit });
+  const params = discoveryParams();
+  const planned = await planSource(config, agentDir, params);
+  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+    ...planned,
+    config,
+    pluginMetadataSnapshot: params.pluginMetadataSnapshot,
   });
+  expect(registry.find("fixture", "manual-model")).toMatchObject({
+    ...authored,
+    baseUrl: customProvider.baseUrl,
+  });
+  expect(registry.find("fixture", "native-model")).toBeUndefined();
 });
 
 it("preserves a selected native alias when its sibling has a custom endpoint", async () => {
