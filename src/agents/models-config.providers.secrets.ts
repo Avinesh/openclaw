@@ -6,8 +6,14 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderSyntheticAuthWithPlugin } from "../plugins/provider-runtime.js";
+import { readPreparedSyntheticAuthFact } from "../plugins/provider-synthetic-auth.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
+import {
+  listKnownProviderAuthEnvVarNamesCore,
+  resolveProviderEnvCandidateMaps,
+} from "../secrets/provider-env-vars.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -19,6 +25,7 @@ import {
   isKnownEnvApiKeyMarker,
   isNonSecretApiKeyMarker,
   resolveOAuthApiKeyMarker,
+  preparedApiKeyMarkers,
 } from "./model-auth-markers.js";
 import {
   resolveProviderConfigSecretInput,
@@ -49,6 +56,35 @@ export {
 } from "./models-config.providers.secret-helpers.js";
 
 type ProviderAuthLookupCaches = ReturnType<typeof resolveProviderEnvAuthLookupMaps>;
+type PreparedCatalogAuth = ReturnType<typeof prepareCatalogAuthLookup>;
+
+/** Capture only in-memory lookup facts. In this mode neither resolver can start plugin or file discovery. */
+export function prepareCatalogAuthLookup(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  metadataSnapshot: Pick<PluginMetadataSnapshot, "plugins" | "owners">,
+) {
+  const lookup = { config, env, metadataSnapshot };
+  const { aliasMap, envCandidateMap } = resolveProviderEnvCandidateMaps(
+    { config, env },
+    metadataSnapshot,
+  );
+  const markers = preparedApiKeyMarkers(
+    listKnownProviderAuthEnvVarNamesCore(
+      { config, env },
+      { snapshot: metadataSnapshot, envCandidateMap },
+    ),
+    metadataSnapshot.plugins.flatMap((p) =>
+      p.origin === "bundled" ? (p.nonSecretAuthMarkers ?? []) : [],
+    ),
+  );
+  return {
+    lookup,
+    markers,
+    caches: { aliasMap, envCandidateMap, authEvidenceMap: {}, setupProviderFallbackRefs: [] },
+  };
+}
+
 type CatalogAuth = {
   apiKey: string;
   discoveryApiKey?: string;
@@ -63,6 +99,7 @@ function resolveCatalogProviderEntryAuth(params: {
   sourceConfigForSecrets?: OpenClawConfig;
   authStore: AuthProfileStore;
   env: NodeJS.ProcessEnv;
+  prepared?: PreparedCatalogAuth;
 }): CatalogAuth | undefined {
   const input = resolveProviderConfigSecretInput(
     params.config,
@@ -78,6 +115,8 @@ function resolveCatalogProviderEntryAuth(params: {
     sourceConfig: params.sourceConfigForSecrets,
     provider: params.provider,
     store,
+    authAliasLookupParams: params.prepared?.lookup,
+    markers: params.prepared?.markers,
   });
   if (reference.kind === "profile-incompatible") {
     throw new Error(
@@ -95,14 +134,18 @@ function resolveCatalogProviderEntryAuth(params: {
       store,
       provider: reference.credential.provider,
       profileId: reference.profileId,
-      authAliasLookupParams: { config: params.config, env: params.env },
+      authAliasLookupParams: params.prepared?.lookup ?? { config: params.config, env: params.env },
     }).eligible
   ) {
     throw new Error(
       `Per-entry apiKey "${reference.profileId}" for provider "${params.provider}" matched an unusable stored profile.`,
     );
   }
-  const resolved = resolveApiKeyFromCredential(reference.credential, params.env);
+  const resolved = resolveApiKeyFromCredential(
+    reference.credential,
+    params.env,
+    params.prepared?.markers,
+  );
   if (!resolved) {
     throw new Error(
       `Per-entry apiKey "${reference.profileId}" for provider "${params.provider}" matched a stored profile but failed to resolve.`,
@@ -122,12 +165,13 @@ function resolveCatalogAuthProfileOrder(params: {
   env: NodeJS.ProcessEnv;
   provider: string;
   store: AuthProfileStore;
+  prepared?: PreparedCatalogAuth;
 }): string[] {
   return resolveAuthProfileOrder({
     cfg: params.config,
     provider: params.provider,
     store: params.store,
-    authAliasLookupParams: {
+    authAliasLookupParams: params.prepared?.lookup ?? {
       config: params.config,
       env: params.env,
     },
@@ -225,10 +269,11 @@ export function createProviderApiKeyResolver(
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
+  prepared?: PreparedCatalogAuth,
 ): ProviderApiKeyResolver {
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider: string) => {
-    const lookupCaches = getLookupCaches();
+    const lookupCaches = prepared?.caches ?? getLookupCaches();
     const authProvider = resolveProviderIdForAuthFromCaches(provider, lookupCaches);
     const direct = resolveDirectCatalogAuth({
       provider: authProvider,
@@ -238,35 +283,29 @@ export function createProviderApiKeyResolver(
       sourceConfigForSecrets,
       workspaceDir,
       syntheticAuthEnv,
+      prepared,
       authStore,
     });
-    if (direct?.apiKey) {
-      return {
-        apiKey: direct.apiKey,
-        discoveryApiKey: direct.discoveryApiKey,
-        mode: direct.mode,
-        ...(direct.profileId ? { profileId: direct.profileId } : {}),
-      };
-    }
-    const fromProfiles = resolveApiKeyFromProfiles({
-      provider: authProvider,
-      store: authStore,
-      env,
-      profileIds: resolveCatalogAuthProfileOrder({
-        config,
-        env,
-        provider,
+    const selected =
+      direct ??
+      resolveApiKeyFromProfiles({
+        provider: authProvider,
         store: authStore,
-      }),
-    });
-    return fromProfiles?.apiKey
-      ? {
-          apiKey: fromProfiles.apiKey,
-          discoveryApiKey: fromProfiles.discoveryApiKey,
-          profileId: fromProfiles.profileId,
-          mode: fromProfiles.mode,
-        }
-      : { apiKey: undefined, discoveryApiKey: undefined };
+        markers: prepared?.markers,
+        env,
+        profileIds: resolveCatalogAuthProfileOrder({
+          config,
+          env,
+          provider,
+          store: authStore,
+          prepared,
+        }),
+      });
+    if (!selected) {
+      return { apiKey: undefined, discoveryApiKey: undefined };
+    }
+    const { source: _source, ...auth } = selected;
+    return auth;
   };
 }
 
@@ -278,10 +317,11 @@ export function createProviderAuthResolver(
   sourceConfigForSecrets?: OpenClawConfig,
   workspaceDir?: string,
   syntheticAuthEnv = env,
+  prepared?: PreparedCatalogAuth,
 ): ProviderAuthResolver {
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
   return (provider, options) => {
-    const lookupCaches = getLookupCaches();
+    const lookupCaches = prepared?.caches ?? getLookupCaches();
     const authProvider = resolveProviderIdForAuthFromCaches(provider, lookupCaches);
     const binding = resolveCatalogProviderEntryAuth({
       provider: authProvider,
@@ -289,6 +329,7 @@ export function createProviderAuthResolver(
       sourceConfigForSecrets,
       authStore,
       env,
+      prepared,
     });
     if (binding) {
       return options?.excludeProfileIds?.includes(binding.profileId ?? "")
@@ -303,7 +344,7 @@ export function createProviderAuthResolver(
     if (
       configured.ref ||
       (typeof configured.providerConfig?.apiKey === "string" &&
-        isKnownEnvApiKeyMarker(configured.providerConfig.apiKey)) ||
+        isKnownEnvApiKeyMarker(configured.providerConfig.apiKey, prepared?.markers)) ||
       shouldPreferExplicitConfigApiKeyAuth(config, authProvider)
     ) {
       // Discovery must describe the configured credential that execution selects,
@@ -316,6 +357,7 @@ export function createProviderAuthResolver(
         env,
         workspaceDir,
         syntheticAuthEnv,
+        prepared,
       });
       return direct
         ? { ...direct, source: direct.source ?? "none" }
@@ -327,6 +369,7 @@ export function createProviderAuthResolver(
       env,
       provider,
       store: authStore,
+      prepared,
     });
     for (const id of ids) {
       if (excludedProfileIds.has(id)) {
@@ -342,14 +385,14 @@ export function createProviderAuthResolver(
         }
         return {
           apiKey: options?.oauthMarker,
-          discoveryApiKey: toDiscoveryApiKey(cred.access),
+          discoveryApiKey: toDiscoveryApiKey(cred.access, prepared?.markers),
           mode: "oauth",
           ...(cred.authFlow ? { authFlow: cred.authFlow } : {}),
           source: "profile",
           profileId: id,
         };
       }
-      const resolved = resolveApiKeyFromCredential(cred, env);
+      const resolved = resolveApiKeyFromCredential(cred, env, prepared?.markers);
       if (!resolved) {
         continue;
       }
@@ -371,6 +414,7 @@ export function createProviderAuthResolver(
         sourceConfigForSecrets,
         workspaceDir,
         syntheticAuthEnv,
+        prepared,
         authStore,
       }) ?? { apiKey: undefined, discoveryApiKey: undefined, mode: "none", source: "none" }
     );
@@ -387,12 +431,13 @@ function resolveDirectCatalogAuth(
     aliasMap: params.lookupCaches.aliasMap,
     candidateMap: params.lookupCaches.envCandidateMap,
     authEvidenceMap: params.lookupCaches.authEvidenceMap,
+    skipSetupProviderFallback: Boolean(params.prepared),
   });
   // Public auth retains the env name; only discovery consumes its resolved value.
   const auth: CatalogAuth | undefined = envVar
     ? {
         apiKey: envVar,
-        discoveryApiKey: toDiscoveryApiKey(params.env[envVar]),
+        discoveryApiKey: toDiscoveryApiKey(params.env[envVar], params.prepared?.markers),
         mode: resolveCatalogDirectAuthMode(params.config, params.provider),
       }
     : resolveConfigBackedProviderAuth(params);
@@ -414,6 +459,7 @@ function resolveConfigBackedProviderAuth(params: {
   sourceConfigForSecrets?: OpenClawConfig;
   workspaceDir?: string;
   syntheticAuthEnv?: NodeJS.ProcessEnv;
+  prepared?: PreparedCatalogAuth;
   authStore: AuthProfileStore;
 }): CatalogAuth | undefined {
   const authProvider = params.provider;
@@ -452,24 +498,43 @@ function resolveConfigBackedProviderAuth(params: {
   if (binding) {
     return binding;
   }
-  const synthetic = resolveProviderSyntheticAuthWithPlugin({
-    provider: authProvider,
+  const context = {
     config: params.config,
-    env: params.syntheticAuthEnv ?? params.env,
-    workspaceDir: params.workspaceDir,
-    context: {
-      config: params.config,
-      provider: authProvider,
-      providerConfig: params.config?.models?.providers?.[authProvider],
-    },
-  });
+    provider: authProvider,
+    providerConfig: params.config?.models?.providers?.[authProvider],
+  };
+  const scope = { env: params.syntheticAuthEnv ?? params.env, workspaceDir: params.workspaceDir };
+  const captured = params.prepared ? readPreparedSyntheticAuthFact(context, scope) : undefined;
+  if (
+    params.prepared &&
+    !captured &&
+    params.prepared.lookup.metadataSnapshot.plugins.some((plugin) =>
+      plugin.syntheticAuthRefs?.some(
+        (ref) => normalizeProviderId(ref) === authProvider || ref === context.providerConfig?.api,
+      ),
+    )
+  ) {
+    // A missing capture is not a negative result. An opaque marker stops the resolver
+    // falling through to a different inline key or profile, without running the hook.
+    return { apiKey: resolveNonEnvSecretRefApiKeyMarker("file"), mode };
+  }
+  const synthetic = params.prepared
+    ? captured?.result
+    : resolveProviderSyntheticAuthWithPlugin({
+        provider: authProvider,
+        config: params.config,
+        ...scope,
+        context,
+      });
   const apiKey = synthetic?.apiKey?.trim();
   if (apiKey) {
     // Synthetic plugin auth can prove configured availability, but non-marker
     // values must not be written back as raw generated config secrets.
     return {
-      apiKey: isNonSecretApiKeyMarker(apiKey) ? apiKey : resolveNonEnvSecretRefApiKeyMarker("file"),
-      discoveryApiKey: toDiscoveryApiKey(apiKey),
+      apiKey: isNonSecretApiKeyMarker(apiKey, { prepared: params.prepared?.markers })
+        ? apiKey
+        : resolveNonEnvSecretRefApiKeyMarker("file"),
+      discoveryApiKey: toDiscoveryApiKey(apiKey, params.prepared?.markers),
       mode,
     };
   }
@@ -496,7 +561,7 @@ function resolveConfigBackedProviderAuth(params: {
     return undefined;
   }
   const discoveryValue =
-    configuredApiKeyRef || isKnownEnvApiKeyMarker(configuredApiKey)
+    configuredApiKeyRef || isKnownEnvApiKeyMarker(configuredApiKey, params.prepared?.markers)
       ? params.env?.[configuredApiKey]?.trim()
       : configuredApiKey;
   if (!discoveryValue) {
@@ -504,7 +569,7 @@ function resolveConfigBackedProviderAuth(params: {
   }
   return {
     apiKey: configuredApiKey,
-    discoveryApiKey: toDiscoveryApiKey(discoveryValue),
+    discoveryApiKey: toDiscoveryApiKey(discoveryValue, params.prepared?.markers),
     mode,
   };
 }

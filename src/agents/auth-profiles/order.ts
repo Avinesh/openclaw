@@ -18,7 +18,7 @@ import {
   type AuthCredentialReasonCode,
 } from "./credential-state.js";
 import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
-import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import { isOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
@@ -161,6 +161,8 @@ type ResolveAuthProfileOrderParams = {
   forModel?: string;
   /** Account-wide selection ignores windows limited to one model. */
   cooldownScope?: "all-models";
+  /** An inventory reader with no current auth can compare the ended sign-in, never use it. */
+  includeFencedOAuthForInventory?: boolean;
   /** Read-only status keeps unresolved refs and leaves usage bookkeeping unchanged. */
   readinessMode?: "execution" | "read-only";
   /** Runtime resolvers may observe a durable pending refresh through settlement. */
@@ -232,7 +234,12 @@ export function resolveAuthProfileOrderWithMetadata(
     });
     return (
       eligibility.eligible ||
-      (params.readinessMode === "read-only" && eligibility.reasonCode === "unresolved_ref")
+      (params.readinessMode === "read-only" &&
+        (eligibility.reasonCode === "unresolved_ref" ||
+          (params.includeFencedOAuthForInventory === true &&
+            (eligibility.reasonCode === "refresh_failed" || eligibility.reasonCode === "expired") &&
+            store.profiles[profileId]?.type === "oauth" &&
+            isOAuthRefreshFence(store.profiles[profileId]))))
     );
   };
   let filtered = baseOrder.filter(isValidProfile);

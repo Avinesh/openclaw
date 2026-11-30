@@ -34,7 +34,10 @@ import { cloneAuthProfileStore } from "./auth-profiles/clone.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { preparePluginModelCatalogSave } from "./plugin-model-catalog-save.js";
-import { prepareModelCatalogWorkerContext } from "./prepared-model-catalog-fingerprints.js";
+import {
+  capturedCatalogEntrypointIdentity,
+  prepareModelCatalogWorkerContext,
+} from "./prepared-model-catalog-fingerprints.js";
 import {
   CatalogWorkerTaskPool,
   GATEWAY_CATALOG_WORKERS,
@@ -288,6 +291,16 @@ export function createPreparedModelCatalogWorkerInput(params: {
     params.pluginMetadataSnapshot;
   const cache = getPluginMetadataSnapshotCache(params.pluginMetadataSnapshot);
   const index = overlayPluginNativeAdmissions(pluginMetadataSnapshot.index, cache);
+  const catalogEntrypointIdentities: Record<string, string> = {};
+  for (const plugin of pluginMetadataSnapshot.manifestRegistry.plugins) {
+    if (plugin.origin === "bundled") {
+      continue;
+    }
+    const identity = capturedCatalogEntrypointIdentity(plugin, cache);
+    if (identity) {
+      catalogEntrypointIdentities[plugin.id] = identity;
+    }
+  }
   const sharedAuthStoreOwnership = getPreparedSharedAuthStoreOwnership(params.agentFacts.env);
   return {
     remoteCatalog: captureRemoteModelCatalogSnapshot(),
@@ -311,6 +324,7 @@ export function createPreparedModelCatalogWorkerInput(params: {
     ),
     pluginMetadataSnapshot: {
       ...pluginMetadataSnapshot,
+      catalogEntrypointIdentities,
       index,
       registryIndex:
         pluginMetadataSnapshot.registryIndex === pluginMetadataSnapshot.index

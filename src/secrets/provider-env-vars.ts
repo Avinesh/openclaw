@@ -172,8 +172,8 @@ function resolveProviderMetadataSnapshot(
 
 function resolveManifestProviderUsageAuthEnvVarNames(
   params?: ProviderEnvVarLookupParams,
+  snapshot: Pick<PluginMetadataSnapshot, "plugins"> = resolveProviderMetadataSnapshot(params),
 ): string[] {
-  const snapshot = resolveProviderMetadataSnapshot(params);
   return uniqueStrings(
     snapshot.plugins
       .filter((plugin) => shouldUsePluginProviderMetadata(plugin, params, "env"))
@@ -183,7 +183,7 @@ function resolveManifestProviderUsageAuthEnvVarNames(
 
 function resolveManifestProviderAuthEnvVarCandidates(
   params: ProviderEnvVarLookupParams | undefined,
-  snapshot: PluginMetadataSnapshot,
+  snapshot: Pick<PluginMetadataSnapshot, "owners">,
   sortedAliases: readonly (readonly [string, string])[],
 ): Record<string, string[]> {
   const candidates: Record<string, string[]> = {};
@@ -258,15 +258,23 @@ function resolveManifestRuntimeAuthFacts(
 export function resolveProviderAuthEnvVarCandidatesCore(
   params?: ProviderEnvVarLookupParams,
 ): Record<string, readonly string[]> {
-  const snapshot = resolveProviderMetadataSnapshot(params);
-  const aliases = resolveProviderAuthAliasMap({ ...params, metadataSnapshot: snapshot });
-  const sortedAliases = Object.entries(aliases).toSorted(([left], [right]) =>
-    left.localeCompare(right),
-  );
-  return {
+  return resolveProviderEnvCandidateMaps(params, resolveProviderMetadataSnapshot(params))
+    .envCandidateMap;
+}
+
+/** Read candidate names from captured manifests without opening local evidence or setup plugins. */
+export function resolveProviderEnvCandidateMaps(
+  params: ProviderEnvVarLookupParams | undefined,
+  snapshot: Pick<PluginMetadataSnapshot, "plugins" | "owners">,
+) {
+  const aliasMap = resolveProviderAuthAliasMap({ ...params, metadataSnapshot: snapshot });
+  const aliasEntries = Object.entries(aliasMap);
+  const sortedAliases = aliasEntries.toSorted(([left], [right]) => left.localeCompare(right));
+  const envCandidateMap = {
     ...resolveManifestProviderAuthEnvVarCandidates(params, snapshot, sortedAliases),
     ...CORE_PROVIDER_AUTH_ENV_VAR_CANDIDATES,
   };
+  return { aliasMap, aliasEntries, sortedAliases, envCandidateMap };
 }
 
 /** Resolves all provider auth lookup maps from a single metadata snapshot. */
@@ -314,19 +322,11 @@ function computeProviderAuthLookupMaps(
   params: ProviderEnvVarLookupParams | undefined,
   snapshot: PluginMetadataSnapshot,
 ): ProviderAuthLookupMaps {
-  const lookupParams = {
-    ...params,
-    metadataSnapshot: snapshot,
-  };
-  const aliasMap = resolveProviderAuthAliasMap(lookupParams);
-  const aliasEntries = Object.entries(aliasMap);
-  const sortedAliases = aliasEntries.toSorted(([left], [right]) => left.localeCompare(right));
+  const { aliasMap, aliasEntries, sortedAliases, envCandidateMap } =
+    resolveProviderEnvCandidateMaps(params, snapshot);
   return {
     aliasMap,
-    envCandidateMap: {
-      ...resolveManifestProviderAuthEnvVarCandidates(params, snapshot, sortedAliases),
-      ...CORE_PROVIDER_AUTH_ENV_VAR_CANDIDATES,
-    },
+    envCandidateMap,
     ...resolveManifestRuntimeAuthFacts(params, snapshot, aliasEntries, sortedAliases),
   };
 }
@@ -371,13 +371,19 @@ export function getProviderEnvVarsCore(
 /** Lists known provider auth env vars without bridge-only env vars. */
 export function listKnownProviderAuthEnvVarNamesCore(
   params?: ProviderEnvVarLookupParams,
+  prepared?: {
+    snapshot: Pick<PluginMetadataSnapshot, "plugins" | "owners">;
+    envCandidateMap: ProviderAuthLookupMaps["envCandidateMap"];
+  },
 ): string[] {
-  const authCandidates = resolveProviderAuthEnvVarCandidatesCore(params);
+  const snapshot = prepared?.snapshot ?? resolveProviderMetadataSnapshot(params);
+  const authCandidates =
+    prepared?.envCandidateMap ?? resolveProviderEnvCandidateMaps(params, snapshot).envCandidateMap;
   // Keep auth-only candidates before setup overrides, then append usage-only hints.
   return uniqueStrings([
     ...Object.values(authCandidates).flat(),
     ...Object.values(withSetupEnvOverrides(authCandidates)).flat(),
-    ...resolveManifestProviderUsageAuthEnvVarNames(params),
+    ...resolveManifestProviderUsageAuthEnvVarNames(params, snapshot),
   ]);
 }
 

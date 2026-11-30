@@ -12,6 +12,7 @@ import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/ty
 import { resolveEnvApiKey, type EnvApiKeyLookupOptions } from "./model-auth-env.js";
 import {
   isNonSecretApiKeyMarker,
+  type PreparedApiKeyMarkers,
   resolveEnvSecretRefHeaderValueMarker,
 } from "./model-auth-markers.js";
 import { resolveAwsSdkEnvVarName } from "./model-auth-runtime-shared.js";
@@ -57,9 +58,12 @@ export function normalizeApiKeyConfig(value: string): string {
 }
 
 /** Returns a concrete key for discovery, omitting placeholder markers and blanks. */
-export function toDiscoveryApiKey(value: string | undefined): string | undefined {
+export function toDiscoveryApiKey(
+  value: string | undefined,
+  markers?: PreparedApiKeyMarkers,
+): string | undefined {
   const trimmed = normalizeOptionalString(value);
-  if (!trimmed || isNonSecretApiKeyMarker(trimmed)) {
+  if (!trimmed || isNonSecretApiKeyMarker(trimmed, { prepared: markers })) {
     return undefined;
   }
   return trimmed;
@@ -145,6 +149,7 @@ export function normalizeHeaderValues(params: {
 export function resolveApiKeyFromCredential(
   cred: AuthProfileStore["profiles"][string] | undefined,
   env: NodeJS.ProcessEnv = process.env,
+  markers?: PreparedApiKeyMarkers,
 ): ProfileApiKeyResolution | undefined {
   if (!cred || (cred.type !== "api_key" && cred.type !== "token")) {
     return undefined;
@@ -156,7 +161,7 @@ export function resolveApiKeyFromCredential(
       return {
         apiKey: envVar,
         source: "env-ref",
-        discoveryApiKey: toDiscoveryApiKey(env[envVar]),
+        discoveryApiKey: toDiscoveryApiKey(env[envVar], markers),
       };
     }
     return {
@@ -166,7 +171,7 @@ export function resolveApiKeyFromCredential(
   }
   const value = cred.type === "api_key" ? cred.key : cred.token;
   return value?.trim()
-    ? { apiKey: value, source: "plaintext", discoveryApiKey: toDiscoveryApiKey(value) }
+    ? { apiKey: value, source: "plaintext", discoveryApiKey: toDiscoveryApiKey(value, markers) }
     : undefined;
 }
 
@@ -176,6 +181,7 @@ export function resolveApiKeyFromProfiles(params: {
   store: AuthProfileStore;
   env?: NodeJS.ProcessEnv;
   profileIds?: readonly string[];
+  markers?: PreparedApiKeyMarkers;
 }):
   | (ProfileApiKeyResolution & { profileId: string; mode: AuthProfileCredential["type"] })
   | undefined {
@@ -185,7 +191,7 @@ export function resolveApiKeyFromProfiles(params: {
     if (!credential) {
       continue;
     }
-    const resolved = resolveApiKeyFromCredential(credential, params.env);
+    const resolved = resolveApiKeyFromCredential(credential, params.env, params.markers);
     if (resolved) {
       return { ...resolved, profileId: id, mode: credential.type };
     }

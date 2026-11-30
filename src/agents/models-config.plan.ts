@@ -345,18 +345,20 @@ export async function planOpenClawModelsJson(params: {
     context,
     ...(params.authStore ? { authStore: params.authStore } : {}),
     discoveredProviderPluginIds,
-    onAcceptedListing: (provider, pluginId, authStore) => {
+    onAcceptedListing: (provider, pluginId, authStore, observation) => {
       listings.set(
         provider,
-        getPluginModelCatalogBinding({
-          provider,
-          pluginId,
-          authStore,
-          credentials: context.credentials,
-          config: context.discoveryAuthConfig,
-          env: context.discoveryAuthEnv ?? env,
-          metadata: context.pluginMetadataSnapshot,
-        }),
+        observation &&
+          getPluginModelCatalogBinding({
+            observation,
+            provider,
+            pluginId,
+            authStore,
+            credentials: context.credentials,
+            config: context.discoveryAuthConfig,
+            env: context.discoveryAuthEnv ?? env,
+            metadata: context.pluginMetadataSnapshot,
+          }),
       );
     },
   });

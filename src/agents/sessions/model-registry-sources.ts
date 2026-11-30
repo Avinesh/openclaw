@@ -238,10 +238,12 @@ export function readGeneratedPluginModelCatalogProviders<
       continue;
     }
     const saved = fingerprints?.[provider];
+    const method = typeof saved === "string" && saved.split(":", 1)[0];
     if (
-      typeof saved !== "string" ||
+      (method !== "apiKey" && method !== "auth") ||
       saved !==
         getPluginModelCatalogBinding({
+          method,
           provider,
           pluginId,
           metadata: pluginMetadataSnapshot,

@@ -32,7 +32,9 @@ export type PreparedModelCatalogWorkerInput = Readonly<{
   >;
   preferBuiltPluginArtifacts: boolean;
   installedIndexFingerprint: string;
-  pluginMetadataSnapshot: Omit<PluginMetadataSnapshot, "normalizePluginId">;
+  pluginMetadataSnapshot: Omit<PluginMetadataSnapshot, "normalizePluginId"> & {
+    catalogEntrypointIdentities?: Readonly<Record<string, string>>;
+  };
 }>;
 
 export type PreparedModelCatalogWorkerTask = {

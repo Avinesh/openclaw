@@ -17,7 +17,7 @@ import {
 } from "../plugins/provider-config-owner.js";
 import {
   normalizePluginDiscoveryResult,
-  type runProviderCatalog,
+  runProviderCatalog,
 } from "../plugins/provider-discovery.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -34,6 +34,7 @@ import type {
   ProviderAuthResolver,
   ProviderConfig,
 } from "./models-config.providers.secret-helpers.js";
+import type { PluginModelCatalogCredentialObservation } from "./plugin-model-catalog-binding.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
@@ -245,6 +246,59 @@ export async function reportProviderCatalogSecretFailure(
     });
   }
   return true;
+}
+
+export function selectProviderListingObservation(
+  providerId: string,
+  observations: readonly PluginModelCatalogCredentialObservation[],
+  ready: readonly ProviderCatalogOutcome[],
+) {
+  // A ready profile identifies the successful attempt when the hook tried more than one.
+  const observed = observations.filter(
+    ({ provider, auth }) =>
+      normalizeProviderId(provider) === providerId &&
+      (!ready.length ||
+        ready.some((outcome) => !outcome.profileId || outcome.profileId === auth.profileId)),
+  );
+  const selected = observed[0];
+  const same = observed.every(
+    ({ auth }) =>
+      auth.profileId === selected?.auth.profileId &&
+      auth.mode === selected?.auth.mode &&
+      (auth.discoveryApiKey ?? auth.apiKey) ===
+        (selected?.auth.discoveryApiKey ?? selected?.auth.apiKey),
+  );
+  return same ? selected : undefined;
+}
+
+export function runObservedProviderCatalog(
+  prepared: Parameters<typeof runProviderCatalog>[0],
+  observe?: (value: PluginModelCatalogCredentialObservation) => void,
+) {
+  if (!observe) {
+    return runProviderCatalog(prepared);
+  }
+  return runProviderCatalog({
+    ...prepared,
+    resolveProviderApiKey: (provider) => {
+      const auth = prepared.resolveProviderApiKey(provider);
+      observe({
+        method: "apiKey",
+        provider: provider?.trim() || prepared.provider.id,
+        auth: { ...auth },
+      });
+      return auth;
+    },
+    resolveProviderAuth: (provider, options) => {
+      const auth = prepared.resolveProviderAuth(provider, options);
+      observe({
+        method: "auth",
+        provider: provider?.trim() || prepared.provider.id,
+        auth: { ...auth },
+      });
+      return auth;
+    },
+  });
 }
 
 /** An authorized selected profile reuses normal bounded provider discovery without failover. */

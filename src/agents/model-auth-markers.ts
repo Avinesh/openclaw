@@ -43,7 +43,7 @@ const CORE_NON_SECRET_API_KEY_MARKERS = [
   OLLAMA_LOCAL_AUTH_MARKER,
   NON_ENV_SECRETREF_MARKER,
 ] as const;
-let knownEnvApiKeyMarkersCache: Set<string> | undefined;
+let knownEnvApiKeyMarkersCache: ReadonlySet<string> | undefined;
 let knownNonSecretApiKeyMarkersCache: string[] | undefined;
 
 // Legacy marker names kept for backward compatibility with existing models.json files.
@@ -58,12 +58,24 @@ const LEGACY_ENV_API_KEY_MARKERS = [
   "MINIMAX_CODE_PLAN_KEY",
 ];
 
-function listKnownEnvApiKeyMarkers(): Set<string> {
-  knownEnvApiKeyMarkersCache ??= new Set([
-    ...listKnownProviderEnvApiKeyNames(),
-    ...LEGACY_ENV_API_KEY_MARKERS,
-    ...AWS_SDK_ENV_MARKERS,
-  ]);
+export type PreparedApiKeyMarkers = { envNames: ReadonlySet<string>; nonSecret: readonly string[] };
+
+export function preparedApiKeyMarkers(
+  envNames: readonly string[],
+  nonSecret: readonly string[],
+): PreparedApiKeyMarkers {
+  return {
+    envNames: envApiKeyMarkerSet(envNames),
+    nonSecret: [...CORE_NON_SECRET_API_KEY_MARKERS, ...nonSecret],
+  };
+}
+
+function envApiKeyMarkerSet(names: readonly string[]) {
+  return new Set([...names, ...LEGACY_ENV_API_KEY_MARKERS, ...AWS_SDK_ENV_MARKERS]);
+}
+
+function listKnownEnvApiKeyMarkers(): ReadonlySet<string> {
+  knownEnvApiKeyMarkersCache ??= envApiKeyMarkerSet(listKnownProviderEnvApiKeyNames());
   return knownEnvApiKeyMarkersCache;
 }
 
@@ -86,9 +98,11 @@ function isAwsSdkAuthMarker(value: string): boolean {
 }
 
 /** Return true for recognized env-var API-key placeholders, excluding AWS SDK markers. */
-export function isKnownEnvApiKeyMarker(value: string): boolean {
+export function isKnownEnvApiKeyMarker(value: string, prepared?: PreparedApiKeyMarkers): boolean {
   const trimmed = value.trim();
-  return listKnownEnvApiKeyMarkers().has(trimmed) && !isAwsSdkAuthMarker(trimmed);
+  return (
+    (prepared?.envNames ?? listKnownEnvApiKeyMarkers()).has(trimmed) && !isAwsSdkAuthMarker(trimmed)
+  );
 }
 
 /** Build the persisted OAuth marker for one provider id. */
@@ -117,7 +131,7 @@ export function isSecretRefHeaderValueMarker(value: string): boolean {
 /** Return true for persisted non-secret placeholders that should not be treated as real keys. */
 export function isNonSecretApiKeyMarker(
   value: string,
-  opts?: { includeEnvVarName?: boolean },
+  opts?: { includeEnvVarName?: boolean; prepared?: PreparedApiKeyMarkers },
 ): boolean {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -125,7 +139,7 @@ export function isNonSecretApiKeyMarker(
   }
   const isKnownMarker =
     isOAuthApiKeyMarker(trimmed) ||
-    listKnownNonSecretApiKeyMarkers().includes(trimmed) ||
+    (opts?.prepared?.nonSecret ?? listKnownNonSecretApiKeyMarkers()).includes(trimmed) ||
     isAwsSdkAuthMarker(trimmed) ||
     isSecretRefHeaderValueMarker(trimmed);
   if (isKnownMarker) {
@@ -136,7 +150,7 @@ export function isNonSecretApiKeyMarker(
   }
   // Do not treat arbitrary ALL_CAPS values as markers; only recognize the
   // known env-var markers we intentionally persist for compatibility.
-  return listKnownEnvApiKeyMarkers().has(trimmed);
+  return (opts?.prepared?.envNames ?? listKnownEnvApiKeyMarkers()).has(trimmed);
 }
 
 /** Explicit no-auth is terminal before any credential lookup or plugin preparation. */

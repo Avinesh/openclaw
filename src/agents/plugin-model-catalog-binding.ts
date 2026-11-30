@@ -1,10 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { parseSecretRef } from "../config/types.secrets.js";
 import { canResolveEnvSecretRefInReadOnlyPath } from "../plugin-sdk/secret-ref-readonly.internal.js";
 import type { InstalledPluginIndexRecord } from "../plugins/installed-plugin-index-types.js";
-import { pluginCacheStatSync } from "../plugins/plugin-cache-files.js";
+import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import {
   isOAuthRefreshFence,
@@ -12,38 +12,55 @@ import {
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { isKnownEnvApiKeyMarker, isNonSecretApiKeyMarker } from "./model-auth-markers.js";
+import {
+  createProviderApiKeyResolver,
+  createProviderAuthResolver,
+  prepareCatalogAuthLookup,
+} from "./models-config.providers.secrets.js";
 import {
   resolvePluginModelCatalogOwnerPluginId,
   type PluginModelCatalogMetadataSnapshot,
 } from "./plugin-model-catalog.js";
+import { capturedCatalogEntrypointIdentity } from "./prepared-model-catalog-fingerprints.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 
-/** A disk listing is display data, never an auth source. Only this opaque digest leaves the call. */
+export type PluginModelCatalogCredentialObservation = {
+  method: "apiKey" | "auth";
+  provider: string;
+  auth: { apiKey?: string; discoveryApiKey?: string; profileId?: string; mode?: string };
+};
+
+/** Only the resolver name and opaque comparison digest leave this boundary. */
 export function getPluginModelCatalogBinding(params: {
   provider: string;
   pluginId: string;
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-  metadata?: PluginModelCatalogMetadataSnapshot;
+  metadata?: PluginModelCatalogMetadataSnapshot & {
+    workspaceDir?: string;
+    catalogEntrypointIdentities?: Readonly<Record<string, string>>;
+  };
   authStore?: AuthProfileStore;
   credentials?: Readonly<AuthStorageData>;
+  observation?: PluginModelCatalogCredentialObservation;
+  method?: PluginModelCatalogCredentialObservation["method"];
 }): string | undefined {
-  const { config, env, metadata, authStore, credentials, pluginId } = params;
+  const { config, metadata, authStore, pluginId, observation } = params;
   const provider = normalizeProviderId(params.provider);
+  const method = observation?.method ?? params.method ?? "apiKey";
   const registry = metadata?.manifestRegistry;
   const plugin = registry?.plugins.find((p) => p.id === pluginId);
   const installed: Partial<InstalledPluginIndexRecord> | undefined = metadata?.index?.plugins.find(
     (p) => p.pluginId === pluginId && p.enabled,
   );
   if (
-    !plugin ||
     !registry ||
+    !plugin ||
     !installed?.manifestHash ||
     !authStore ||
-    !credentials ||
+    (observation && normalizeProviderId(observation.provider) !== provider) ||
     resolvePluginModelCatalogOwnerPluginId({
       providerId: provider,
       pluginMetadataSnapshot: metadata,
@@ -51,296 +68,179 @@ export function getPluginModelCatalogBinding(params: {
   ) {
     return undefined;
   }
+
+  const env = config.env ? createConfigRuntimeEnv(config, params.env) : params.env;
   const lookup = {
     config,
     env,
     metadataSnapshot: { plugins: registry.plugins, owners: metadata.owners },
   };
+  const realm = resolveProviderIdForAuth(provider, lookup);
   const target = normalizeProviderId(
     plugin.modelCatalog?.aliases?.[provider]?.provider ?? provider,
   );
-  const realm = resolveProviderIdForAuth(target, lookup);
-  const owns = (id: string) => {
-    const key = normalizeProviderId(id);
-    return (
-      key === provider ||
-      key === target ||
-      resolveProviderIdForAuth(key, lookup) === realm ||
-      normalizeProviderId(plugin.modelCatalog?.aliases?.[key]?.provider ?? "") === target
-    );
-  };
   if (
     plugin.modelCatalog?.providers?.[target]?.authScope === "plugin" ||
     metadata.owners.cliBackends.has(provider)
   ) {
     return undefined;
   }
-  const routes = Object.entries(config.models?.providers ?? {}).filter(([id]) => owns(id));
-  const profileRefs = new Set(
-    routes.flatMap(([, route]) => (typeof route.apiKey === "string" ? [route.apiKey.trim()] : [])),
-  );
-  const profiles = Object.entries(authStore.profiles).filter(
-    ([id, p]) => profileRefs.has(id) || owns(p.provider),
-  );
-  const order = resolveAuthProfileOrder({
-    cfg: config,
-    provider: target,
-    store: authStore,
-    authAliasLookupParams: lookup,
-    cooldownScope: "all-models",
-    readinessMode: "read-only",
-  });
-  // A hook can fail over during acquisition. Without the actual chosen profile there is
-  // no unambiguous saved listing for competing accounts, even if today's order is identical.
-  if (profiles.length > 1 || order.length > 1) {
-    return undefined;
-  }
-  const selected = Object.entries(credentials).filter(([id]) => owns(id));
-  const envKeys = new Set<string>();
-  const otherKeys = new Set<string>();
-  for (const { envProviders, evidenceProviders } of metadata.owners.providerAuthContributions) {
-    for (const p of envProviders) {
-      const keys = owns(p.id) ? envKeys : otherKeys;
-      for (const name of p.envVars ?? []) {
-        keys.add(name);
+
+  let auth = observation?.auth;
+  if (!auth) {
+    const prepared = prepareCatalogAuthLookup(config, env, lookup.metadataSnapshot);
+    try {
+      const resolve = method === "auth" ? createProviderAuthResolver : createProviderApiKeyResolver;
+      auth = resolve(
+        env,
+        authStore,
+        config,
+        undefined,
+        metadata.workspaceDir,
+        params.env,
+        prepared,
+      )(provider);
+    } catch {
+      // Missing materialization, closed synthetic scope or incompatible profile: no comparison.
+      return undefined;
+    }
+    if (
+      method === "auth" &&
+      auth.mode === "none" &&
+      params.credentials &&
+      !params.credentials[realm]
+    ) {
+      // Live selection always wins. With no current account, only its durable fence can
+      // match a former observation; the fence never becomes an executable credential.
+      const [id] = resolveAuthProfileOrder({
+        cfg: config,
+        store: authStore,
+        provider,
+        authAliasLookupParams: lookup,
+        cooldownScope: "all-models",
+        readinessMode: "read-only",
+        includeFencedOAuthForInventory: true,
+      });
+      const fenced = id ? authStore.profiles[id] : undefined;
+      if (fenced?.type === "oauth" && isOAuthRefreshFence(fenced)) {
+        auth = { profileId: id, mode: "oauth" };
       }
     }
-    if (evidenceProviders.some((p) => owns(p.id))) {
-      return undefined; // A file path is not an account.
-    }
   }
-  const bearerKeys = new Set<string>();
-  const addBearer = (value: string | undefined) => {
-    const key = value?.trim();
-    if (key && !isNonSecretApiKeyMarker(key)) {
-      bearerKeys.add(key);
+  const profileId = auth.profileId;
+  const profile = profileId ? authStore.profiles[profileId] : undefined;
+  let key = auth.discoveryApiKey;
+  if (profileId && profile?.type === "oauth") {
+    if (
+      profile.oauthRef ||
+      !profile.refresh ||
+      ((observation || !isOAuthRefreshFence(profile)) && key !== profile.access)
+    ) {
+      return undefined;
     }
-  };
-  for (const key of envKeys) {
-    addBearer(env[key]);
+    key = readOAuthRefreshGenerationDigest({ profileId, credential: profile });
   }
-  let direct = false;
-  const refFacts: Array<[string, string, string]> = [];
-  const usableEnvRef = (ref: NonNullable<ReturnType<typeof parseSecretRef>>) =>
-    ref.source === "env" &&
-    Boolean(env[ref.id]?.trim()) &&
-    canResolveEnvSecretRefInReadOnlyPath({ cfg: config, provider: ref.provider, id: ref.id });
-  const bindRef = (path: string, value: unknown): boolean => {
+  const ambient = params.credentials?.[realm];
+  if (
+    !key ||
+    (profileId && !profile) ||
+    (!profileId && ambient?.type === "api_key" && ambient.nativeAuth && ambient.key === key)
+  ) {
+    return undefined;
+  }
+
+  const routes = Object.entries(config.models?.providers ?? {}).filter(([id]) =>
+    [provider, realm, target].includes(normalizeProviderId(id)),
+  );
+  const pluginEntry = config.plugins?.entries?.[pluginId];
+  // Secret-bearing headers and plugin settings can change a listing's tenant just like its URL.
+  const envRefs: Record<string, string> = {};
+  const bindRefs = (at: string, value: unknown): boolean => {
     const ref = resolveConfigSecretRef({
       config,
-      path,
+      path: at,
       value,
       defaults: config.secrets?.defaults,
       includeResolved: true,
     });
     if (ref) {
-      if (!usableEnvRef(ref)) {
+      if (ref.source !== "env") {
         return false;
       }
-      envKeys.add(ref.id);
-      refFacts.push([path, ref.provider, ref.id]);
+      const refValue = env[ref.id];
+      if (
+        !refValue ||
+        !canResolveEnvSecretRefInReadOnlyPath({ cfg: config, provider: ref.provider, id: ref.id })
+      ) {
+        return false;
+      }
+      envRefs[ref.id] = refValue;
       return true;
     }
-    if (typeof value !== "object" || value === null) {
-      return true;
-    }
-    return Object.entries(value).every(([key, child]) =>
-      bindRef(appendConfigPathSegment(path, Array.isArray(value) ? Number(key) : key), child),
+    return (
+      value === null ||
+      typeof value !== "object" ||
+      Object.entries(value).every(([k, v]) =>
+        bindRefs(appendConfigPathSegment(at, Array.isArray(value) ? Number(k) : k), v),
+      )
     );
   };
-  for (const [id, route] of Object.entries(config.models?.providers ?? {})) {
-    const path = appendConfigPathSegment("models.providers", id);
-    const ref = resolveConfigSecretRef({
-      config,
-      path: path + ".apiKey",
-      value: route.apiKey,
-      defaults: config.secrets?.defaults,
-      includeResolved: true,
-    });
-    if (!owns(id)) {
-      if (ref?.source === "env") {
-        otherKeys.add(ref.id);
-      }
-      continue;
-    }
-    if (route.auth === "aws-sdk" || route.auth === "none" || !bindRef(path, route)) {
-      return undefined;
-    }
-    if (ref) {
-      addBearer(env[ref.id]);
-      direct = true;
-    } else if (
-      typeof route.apiKey === "string" &&
-      route.apiKey.trim() &&
-      !authStore.profiles[route.apiKey.trim()]
-    ) {
-      const key = route.apiKey.trim();
-      if (isKnownEnvApiKeyMarker(key)) {
-        if (!env[key]?.trim()) {
-          return undefined;
-        }
-        envKeys.add(key);
-        addBearer(env[key]);
-      } else if (isNonSecretApiKeyMarker(key)) {
-        return undefined;
-      } else {
-        addBearer(key);
-      }
-      direct = true;
-    }
-  }
-  const pluginEntry = config.plugins?.entries?.[pluginId];
-  if (!bindRef(appendConfigPathSegment("plugins.entries", pluginId), pluginEntry)) {
+  if (
+    !routes.every(
+      ([id, route]) =>
+        route.auth !== "none" &&
+        route.auth !== "aws-sdk" &&
+        bindRefs(appendConfigPathSegment("models.providers", id), route),
+    ) ||
+    !bindRefs(appendConfigPathSegment("plugins.entries", pluginId), pluginEntry)
+  ) {
     return undefined;
   }
-  const profileEntry = profiles[0];
-  let account: readonly unknown[] | undefined;
-  let selectedCredentials: unknown = selected;
-  if (profileEntry) {
-    const [id, profile] = profileEntry;
-    if (profile.setup?.replacement || authStore.runtimeExternalProfileIds?.includes(id)) {
-      return undefined;
-    }
-    if (profile.type === "oauth") {
-      if (!profile.refresh || profile.oauthRef || direct || bearerKeys.size > 0) {
-        return undefined;
-      }
-      const fenced = isOAuthRefreshFence(profile);
-      if (
-        fenced
-          ? selected.length !== 0
-          : !order.includes(id) ||
-            !selected.length ||
-            !selected.every(
-              ([, c]) =>
-                c.type === "oauth" && c.access === profile.access && c.refresh === profile.refresh,
-            )
-      ) {
-        return undefined;
-      }
-      const {
-        access: _access,
-        refresh: _refresh,
-        expires: _expires,
-        idToken: _idToken,
-        copyToAgents: _copyToAgents,
-        ...identity
-      } = profile;
-      // The auth owner preserves this proof inside its pending and failed markers. A newly
-      // signed-in account cannot inherit rows just by reusing the same profile ID or email.
-      account = [
-        id,
-        identity,
-        readOAuthRefreshGenerationDigest({ profileId: id, credential: profile }),
-      ];
-      selectedCredentials = { profileId: id };
-    } else {
-      const ref = parseSecretRef(profile.type === "api_key" ? profile.keyRef : profile.tokenRef);
-      if (ref && !usableEnvRef(ref)) {
-        return undefined;
-      }
-      if (ref) {
-        envKeys.add(ref.id);
-      }
-      const key = ref ? env[ref.id] : profile.type === "api_key" ? profile.key : profile.token;
-      if (
-        !key?.trim() ||
-        (profile.type === "token" &&
-          profile.expires !== undefined &&
-          profile.expires <= Date.now()) ||
-        isNonSecretApiKeyMarker(key) ||
-        (!order.includes(id) && !profileRefs.has(id))
-      ) {
-        return undefined;
-      }
-      addBearer(key);
-      account = [id, profile];
-    }
-  }
-  if (profileEntry?.[1].type !== "oauth") {
-    // Opaque synthetic, native, or file-owned auth cannot be identified by a presence marker.
-    // If host-visible inputs identify different accounts, the hook may have used either.
-    if (
-      bearerKeys.size !== 1 ||
-      selected.some(
-        ([, c]) =>
-          c.type === "oauth" ||
-          (c.type === "api_key" && c.nativeAuth) ||
-          !bearerKeys.has(c.type === "token" ? c.token : c.key),
-      )
-    ) {
-      return undefined;
-    }
-  }
-  // Hooks may use ambient endpoint overrides in addition to their declared auth variables.
-  // Sibling-only credential variables do not identify this provider. Neither do systemd's
-  // per-process bookkeeping values (unless explicitly referenced as a credential).
-  const environment = Object.fromEntries(
-    Object.entries(env).filter(
-      ([key, value]) =>
-        value !== undefined &&
-        (envKeys.has(key) ||
-          (!otherKeys.has(key) &&
-            !["INVOCATION_ID", "SYSTEMD_EXEC_PID", "JOURNAL_STREAM"].includes(key))),
-    ),
-  );
-  const scoped = <T>(entries: Record<string, T> | undefined) =>
-    Object.entries(entries ?? {}).filter(([id]) => owns(id));
-  // Unmanaged configured paths have no install record that changes on an in-place edit.
-  // Bind the generation-owned facts for both selectable entrypoints, not just their names.
-  const entries = [];
+
+  // Unmanaged entrypoints have no install generation. Use discovery's existing file
+  // observations, never stat or load a plugin to admit a saved listing.
+  let entries: string | undefined;
   if (plugin.origin !== "bundled" && !installed.sourceSnapshot) {
-    for (const entry of new Set(
-      [plugin.source, plugin.providerDiscoverySource].filter((path): path is string =>
-        Boolean(path),
-      ),
-    )) {
-      const stat = pluginCacheStatSync(entry);
-      if (!stat?.isFile()) {
-        return undefined;
-      }
-      entries.push([entry, stat.dev, stat.ino, stat.size, stat.mtimeMs]);
+    entries = metadata.catalogEntrypointIdentities
+      ? metadata.catalogEntrypointIdentities[pluginId]
+      : capturedCatalogEntrypointIdentity(plugin, getPluginMetadataSnapshotCache(metadata));
+    if (!entries) {
+      return undefined;
     }
   }
-  return fingerprintPreparedRuntimeFacts({
-    version: 1,
+  const { manifestHash, sourceSnapshot, sourceAdmissions, installRecordHash, packageBuild } =
+    installed;
+  const digest = fingerprintPreparedRuntimeFacts({
     provider,
-    target,
     realm,
     pluginId,
-    source: [
-      entries,
+    target,
+    method,
+    profileId,
+    mode: auth.mode,
+    key,
+    manifestHash,
+    sourceSnapshot,
+    installRecordHash,
+    packageBuild,
+    packageHash: installed.packageJson?.hash,
+    entrypoints: [
       plugin.origin,
+      plugin.packageVersion,
       plugin.source,
       plugin.providerDiscoverySource,
-      plugin.rootDir,
-      plugin.packageName,
-      plugin.packageVersion,
-      installed.manifestHash,
-      installed.installRecordHash,
-      installed.sourceSnapshot,
-      installed.packageJson?.hash,
-      installed.sourceAdmissions &&
-        Object.fromEntries(
-          Object.entries(installed.sourceAdmissions).map(([entry, receipt]) => [
-            entry,
-            receipt.sourceDigest,
-          ]),
-        ),
-      installed.packageBuild,
+      entries,
     ],
-    pluginEntry,
-    mode: config.models?.mode,
-    routes,
-    refFacts,
-    configEnv: config.env,
-    environment,
-    configProfiles: Object.entries(config.auth?.profiles ?? {}).filter(
-      ([id, p]) => owns(p.provider) || profileRefs.has(id),
+    admissions: Object.fromEntries(
+      Object.entries(sourceAdmissions ?? {}).map(([entry, receipt]) => [
+        entry,
+        receipt.sourceDigest,
+      ]),
     ),
-    configOrder: scoped(config.auth?.order),
-    storeOrder: scoped(authStore.order),
-    account,
-    selectedCredentials,
+    routes,
+    pluginEntry,
+    configEnv: config.env,
+    envRefs,
   });
+  return method + ":" + digest;
 }

@@ -39,6 +39,7 @@ import {
   isKnownEnvApiKeyMarker,
   isNonSecretApiKeyMarker,
   SECRETREF_ENV_HEADER_MARKER_PREFIX,
+  type PreparedApiKeyMarkers,
 } from "./model-auth-markers.js";
 import {
   resolveAwsSdkEnvVarName,
@@ -414,6 +415,7 @@ function canUseProfileAsProviderEntryApiKey(params: {
 
 /** Classifies a provider entry apiKey as literal/profile/marker before resolving secrets. */
 export function resolveProviderEntryApiKeyProfileReference(params: {
+  markers?: PreparedApiKeyMarkers;
   cfg?: OpenClawConfig;
   sourceConfig?: OpenClawConfig;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
@@ -432,10 +434,12 @@ export function resolveProviderEntryApiKeyProfileReference(params: {
   if (!perEntryRawKey) {
     return { kind: "none" };
   }
-  if (isNonSecretApiKeyMarker(perEntryRawKey)) {
+  if (isNonSecretApiKeyMarker(perEntryRawKey, { prepared: params.markers })) {
     return {
       kind: "marker",
-      evidence: isKnownEnvApiKeyMarker(perEntryRawKey) ? "environment" : "synthetic",
+      evidence: isKnownEnvApiKeyMarker(perEntryRawKey, params.markers)
+        ? "environment"
+        : "synthetic",
     };
   }
   const credential = params.store.profiles[perEntryRawKey];
