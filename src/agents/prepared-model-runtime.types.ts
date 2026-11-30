@@ -275,6 +275,8 @@ export type PreparedModelCatalogInventory = {
   acquiredProviderIds?: ReadonlySet<string>;
   /** An unscoped provider acquisition completed; retained across provider-local refreshes. */
   fullProviderDiscovery?: true;
+  /** Display rows that can survive an unrelated reload but do not prove provider acquisition. */
+  passiveProviderSources?: ReadonlyMap<string, string>;
   runtimeModels: ReadonlyMap<string, readonly Model[]>;
   key: string;
   pluginFingerprint: string;

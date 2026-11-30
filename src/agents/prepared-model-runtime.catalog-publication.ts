@@ -147,6 +147,11 @@ export function selectPreparedModelCatalogInventory(
       [...inventory.runtimeModels].filter(([provider]) => includesProvider(provider)),
     ),
     providers: new Map([...inventory.providers].filter(([provider]) => includesProvider(provider))),
+    passiveProviderSources:
+      inventory.passiveProviderSources &&
+      new Map(
+        [...inventory.passiveProviderSources].filter(([provider]) => includesProvider(provider)),
+      ),
     discoveryOrigins: inventory.discoveryOrigins.filter(({ provider }) =>
       includesProvider(provider),
     ),
@@ -185,6 +190,7 @@ export function mergePreparedModelCatalogInventory(
     },
     runtimeModels: new Map([...(retained?.runtimeModels ?? []), ...discovered.runtimeModels]),
     providers: new Map([...(retained?.providers ?? []), ...discovered.providers]),
+    passiveProviderSources: retained?.passiveProviderSources,
     discoveryOrigins: [...(retained?.discoveryOrigins ?? []), ...discovered.discoveryOrigins],
   };
 }

@@ -14,6 +14,7 @@ import {
   filterNativeModelCatalogScopes,
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
+import { discoveryDeadline } from "./prepared-model-runtime.discovery-retry.js";
 import { preparedModelInventoryKey } from "./prepared-model-runtime.facts.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import type {
@@ -122,7 +123,13 @@ export function prepareRetainedProviderCatalog(
   // Full acquisition also discovers providers outside eligibleProviders; only a full refresh
   // reacquires them, so every provider whose own identity is unchanged keeps its rows.
   const providerSources = new Map(
-    [...new Set([...eligibleProviders, ...(inventory?.providers.keys() ?? [])])].map((provider) => [
+    [
+      ...new Set([
+        ...eligibleProviders,
+        ...(inventory?.providers.keys() ?? []),
+        ...(inventory?.passiveProviderSources?.keys() ?? []),
+      ]),
+    ].map((provider) => [
       provider,
       preparedProviderCatalogSource(facts, params.pluginGeneration, provider, normalizeProvider),
     ]),
@@ -134,7 +141,10 @@ export function prepareRetainedProviderCatalog(
   const keptProviders = new Set(
     [...providerSources.keys()].filter(
       (provider) =>
-        inventory?.providers.get(provider)?.source === providerSources.get(provider) &&
+        (inventory?.providers.get(provider)?.source ??
+          (inventory?.pluginFingerprint === pluginFingerprint
+            ? inventory.passiveProviderSources?.get(provider)
+            : undefined)) === providerSources.get(provider) &&
         hasSamePreparedModelCatalogAuth(
           previousAuth,
           facts,
@@ -200,6 +210,59 @@ export function prepareRetainedProviderCatalog(
     nativeSource,
     pluginFingerprint,
   };
+}
+
+/** Keep identity for unchanged display rows without treating them as a completed search. */
+export function recordProviderCoverage(params: {
+  catalog: ModelCatalogSnapshot;
+  searched: ReadonlySet<string>;
+  retainPassive: boolean;
+  providerExpiries: ReadonlyMap<string, number>;
+  legacyProviders: ReadonlySet<string>;
+  previous?: PreparedModelCatalogInventory;
+  providerSources: Map<string, string>;
+  facts: PreparedModelRuntimeAgentFacts;
+  generation: PreparedModelRuntimePluginGeneration;
+  normalizeProvider: (id: string) => string;
+}) {
+  const { catalog, searched, facts, providerSources, normalizeProvider } = params;
+  const sourceFor = (provider: string) => {
+    const source =
+      providerSources.get(provider) ??
+      preparedProviderCatalogSource(facts, params.generation, provider, normalizeProvider);
+    providerSources.set(provider, source);
+    return source;
+  };
+  const completedProviders = new Map(
+    [...searched].map((provider) => {
+      const failed = catalog.providerOutcomes?.some(
+        (outcome) => normalizeProvider(outcome.provider) === provider && outcome.status !== "ready",
+      );
+      return [
+        provider,
+        {
+          source: sourceFor(provider),
+          credentials: preparedProviderCatalogCredentials(facts, provider, normalizeProvider),
+          ...discoveryDeadline(
+            failed,
+            params.providerExpiries.get(provider),
+            params.previous?.providers.get(provider),
+          ),
+          ...(params.legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
+        },
+      ] as const;
+    }),
+  );
+  const passiveProviderSources = new Map<string, string>();
+  if (params.retainPassive) {
+    for (const entry of catalog.entries) {
+      const id = normalizeProvider(entry.provider);
+      if (!searched.has(id) && !passiveProviderSources.has(id)) {
+        passiveProviderSources.set(id, sourceFor(id));
+      }
+    }
+  }
+  return { completedProviders, passiveProviderSources };
 }
 
 /** Providers whose source or credentials changed, including dropped and provisional rows. */

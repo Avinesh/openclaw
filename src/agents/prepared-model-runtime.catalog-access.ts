@@ -38,9 +38,8 @@ import {
 import {
   createCatalogInventoryPublisher,
   listChangedPreparedCatalogProviders,
-  preparedProviderCatalogCredentials,
-  preparedProviderCatalogSource,
   prepareRetainedProviderCatalog,
+  recordProviderCoverage,
 } from "./prepared-model-runtime.catalog-source.js";
 import * as retry from "./prepared-model-runtime.discovery-retry.js";
 import {
@@ -285,40 +284,21 @@ export function createPersistentModelCatalogAccess(
         auth,
         normalizeProvider,
       );
-      const completedProviders = new Map(
-        [...scope].map((provider) => {
-          const source =
-            providerSources.get(provider) ??
-            preparedProviderCatalogSource(
-              params.agentFacts,
-              params.pluginGeneration,
-              provider,
-              normalizeProvider,
-            );
-          providerSources.set(provider, source);
-          const expiresAt = providerExpiries.get(provider);
-          const failed = workerCatalog.providerOutcomes?.some(
-            (outcome) =>
-              normalizeProvider(outcome.provider) === provider && outcome.status !== "ready",
-          );
-          return [
-            provider,
-            {
-              source,
-              // Record satisfied generation inputs; worker auth below owns account retention.
-              credentials: preparedProviderCatalogCredentials(
-                params.agentFacts,
-                provider,
-                normalizeProvider,
-              ),
-              ...retry.discoveryDeadline(failed, expiresAt, retained?.providers.get(provider)),
-              ...(legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
-            },
-          ] as const;
-        }),
-      );
+      const { completedProviders, passiveProviderSources } = recordProviderCoverage({
+        catalog: workerCatalog,
+        searched: scope,
+        retainPassive: !providerIds,
+        providerExpiries,
+        legacyProviders,
+        previous: retained,
+        providerSources,
+        facts: params.agentFacts,
+        generation: params.pluginGeneration,
+        normalizeProvider,
+      });
       const acquired = {
         ...publication,
+        passiveProviderSources,
         ...(!providerIds ? { fullProviderDiscovery: true as const } : {}),
         key: inventoryKey,
         pluginFingerprint,
@@ -483,6 +463,7 @@ export function createPersistentModelCatalogAccess(
               nativeSource,
               providers: latestInventory?.providers ?? new Map(),
               discoveryOrigins: latestInventory?.discoveryOrigins ?? [],
+              passiveProviderSources: latestInventory?.passiveProviderSources,
               ...(latestInventory?.fullProviderDiscovery
                 ? { fullProviderDiscovery: true as const }
                 : {}),
