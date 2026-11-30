@@ -32,6 +32,7 @@ import {
 } from "./auth-profiles/sqlite.js";
 import { removePersistedPluginModelCatalogCredentials } from "./plugin-model-catalog-credentials.js";
 import * as pluginModelCatalogExecution from "./plugin-model-catalog-execution.js";
+import { mergePluginModelCatalogListings } from "./plugin-model-catalog-listings.js";
 import {
   decodePluginModelCatalogRelativePathPluginId,
   encodePluginModelCatalogRelativePath,
@@ -363,6 +364,16 @@ describe("SQLite-backed plugin model catalogs", () => {
       models: [{ id: "model-owned-api", api: "openai-completions" }],
     });
     expect(catalog.providers?.nvidia).not.toHaveProperty("api");
+  });
+
+  it("replaces a legacy catalog only after its last header credential is recoverable", () => {
+    const previous = JSON.stringify({
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: { ollama: { headers: { Authorization: "Bearer fixture-only" }, models: [] } },
+    });
+    const next = catalogContents("ollama");
+    expect(mergePluginModelCatalogListings(previous, next, new Set())).toBe(previous);
+    expect(mergePluginModelCatalogListings(previous, next, new Set(["fixture-only"]))).toBe(next);
   });
 
   it("leaves malformed persisted catalogs and valid sibling timestamps unchanged", async () => {

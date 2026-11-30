@@ -135,6 +135,10 @@ export function stripPluginModelCatalogCredentials(
             changed = true;
           }
         }
+        if (Object.keys(entry.headers).length === 0) {
+          delete entry.headers;
+          changed = true;
+        }
       }
     }
     return true;
