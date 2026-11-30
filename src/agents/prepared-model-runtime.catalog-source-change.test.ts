@@ -31,6 +31,7 @@ import {
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
 import {
   applyRemoteModelCatalogUpdate,
+  getPreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
   refreshPreparedModelRuntimeSnapshots as refresh,
   type PreparedModelRuntimeLease,
@@ -119,6 +120,56 @@ async function replyDispatchAgent() {
 afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
 
 describe("catalog source change on a running Gateway", () => {
+  it.each(["merge", "replace"] as const)(
+    "reloads only newly discoverable inline-key inventory in %s mode",
+    async (mode) => {
+      mocks.configuredAgentIds = ["pro"];
+      mocks.authStorage.getAll.mockReturnValue({
+        unresolved: { type: "api_key", key: "openclaw-secret-ref-configured" },
+      });
+      const configWithKey = (apiKey?: string): OpenClawConfig => ({
+        agents: { entries: { pro: {} }, defaults: { model: "selected/default" } },
+        models: {
+          mode,
+          providers: {
+            added: {
+              baseUrl: "https://added.invalid",
+              models: [modelDefinition("declared", { reasoning: false })],
+              apiKey,
+            },
+          },
+        },
+      });
+      const worker = mocks.runPreparedModelCatalogWorker;
+      const row = { provider: "selected", id: "default", name: "Default" };
+      const declared = { provider: "added", id: "declared", name: "Declared" };
+      const discovered = { provider: "added", id: "discovered", name: "Discovered" };
+      worker.mockImplementation(async (ids) => {
+        const entries = ids?.includes("added") ? [declared, discovered] : [row, declared];
+        return { entries, routeVariants: entries };
+      });
+      const publish = async (cfg: OpenClawConfig) => {
+        await refresh(cfg, { gatewayLifecycle: true, catalogMode: "static" });
+        return getPreparedModelRuntimeSnapshot(fixture.agentInput("pro", cfg))!;
+      };
+      const cold = await publish(configWithKey());
+      await vi.waitFor(() =>
+        expect(cold.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(row)),
+      );
+      const warm = await publish(configWithKey("fixture-inline-key"));
+      await warm.loadFullModelCatalog!({ changedOnly: true });
+      await warm.loadFullModelCatalog!();
+      expect(
+        warm.readFullModelCatalog!()?.entries.some(
+          (e) => e.provider === "added" && e.id === "discovered",
+        ),
+      ).toBe(mode === "merge");
+      expect(worker.mock.calls).toEqual(
+        mode === "merge" ? [[undefined], [["added"]]] : [[undefined]],
+      );
+    },
+  );
+
   const mirror = "https://catalog-mirror.example.test/models/v3/catalog.json";
   const changed: OpenClawConfig = {
     ...config,
