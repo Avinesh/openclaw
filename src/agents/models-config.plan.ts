@@ -247,6 +247,7 @@ async function resolveProvidersForModelsJson(params: {
   onAcceptedListing: NonNullable<
     Parameters<typeof resolveImplicitProviders>[0]["onAcceptedListing"]
   >;
+  onEmptyListing: NonNullable<Parameters<typeof resolveImplicitProviders>[0]["onEmptyListing"]>;
 }): Promise<Record<string, ProviderConfig>> {
   const { context } = params;
   const { agentDir, env } = context;
@@ -284,6 +285,7 @@ async function resolveProvidersForModelsJson(params: {
     onProviderCatalogOutcome: context.onProviderCatalogOutcome,
     discoveredProviderPluginIds: params.discoveredProviderPluginIds,
     onAcceptedListing: params.onAcceptedListing,
+    onEmptyListing: params.onEmptyListing,
   });
   return mergeProviders({
     implicit: implicitProviders,
@@ -341,10 +343,19 @@ export async function planOpenClawModelsJson(params: {
   const { cfg, agentDir, env } = context;
   const discoveredProviderPluginIds = new Map<string, string>();
   const listings = new Map<string, string | undefined>();
+  const pluginProviders = new Map<
+    string,
+    Record<string, ProviderConfig | Pick<ProviderConfig, "models">>
+  >();
   const providers = await resolveProvidersForModelsJson({
     context,
     ...(params.authStore ? { authStore: params.authStore } : {}),
     discoveredProviderPluginIds,
+    onEmptyListing: (provider, pluginId) => {
+      const pluginCatalog = pluginProviders.get(pluginId) ?? {};
+      pluginCatalog[provider] = { models: [] };
+      pluginProviders.set(pluginId, pluginCatalog);
+    },
     onAcceptedListing: (provider, pluginId, authStore, observation) => {
       listings.set(
         provider,
@@ -363,7 +374,8 @@ export async function planOpenClawModelsJson(params: {
     },
   });
 
-  if (Object.keys(providers).length === 0) {
+  const hasProviders = Object.keys(providers).length > 0;
+  if (!hasProviders && !pluginProviders.size) {
     if (cfg.models?.mode === "replace") {
       return {
         action: "write",
@@ -418,7 +430,6 @@ export async function planOpenClawModelsJson(params: {
   const skippedRootProviderIds: string[] = [];
   const partitionMetadataSnapshot = context.pluginMetadataSnapshot;
   const splitRootProviders: Record<string, ProviderConfig> = {};
-  const pluginProviders = new Map<string, Record<string, ProviderConfig>>();
   for (const [providerId, provider] of Object.entries(providersByOwner)) {
     const normalizedId = normalizeProviderId(providerId);
     // Discovery output belongs to the plugin that produced it even when the owner lookup fails
@@ -468,13 +479,15 @@ export async function planOpenClawModelsJson(params: {
     > = {};
     const listingFingerprints: Record<string, string> = {};
     for (const [id, provider] of Object.entries(discovered)) {
-      const inventory = projectPluginModelCatalogProvider(
-        provider,
-        manifest?.origin === "bundled"
-          ? manifest.modelCatalog?.providers?.[id]?.baseUrl
-          : undefined,
-        findNormalizedProviderValue(context.discoveryAuthConfig.models?.providers, id),
-      );
+      const inventory =
+        "baseUrl" in provider &&
+        projectPluginModelCatalogProvider(
+          provider,
+          manifest?.origin === "bundled"
+            ? manifest.modelCatalog?.providers?.[id]?.baseUrl
+            : undefined,
+          findNormalizedProviderValue(context.discoveryAuthConfig.models?.providers, id),
+        );
       // A secret-bearing endpoint can still serve this live acquisition, never a disk seed.
       if (inventory) {
         savedProviders[id] = inventory;
@@ -498,6 +511,9 @@ export async function planOpenClawModelsJson(params: {
       ),
       liveProviderIds: Object.keys(discovered),
     });
+  }
+  if (!hasProviders) {
+    return { action: "skip", pluginCatalogWrites, livePluginCatalogs };
   }
   // Root models.json is author-owned even when a plugin also owns that provider id.
   const rootProviders = resolveProvidersForMode({

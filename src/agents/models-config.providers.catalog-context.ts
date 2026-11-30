@@ -46,6 +46,40 @@ type CatalogContext = {
   explicitProviders?: Record<string, ProviderConfig> | null;
 };
 
+type RefreshedCatalogProfile = { profileId: string; apiKey: string; generation?: string };
+
+export function resolveLiveProviderCatalogTimeoutMs(env: NodeJS.ProcessEnv): number | null {
+  const live =
+    env.OPENCLAW_LIVE_TEST === "1" || env.OPENCLAW_LIVE_GATEWAY === "1" || env.LIVE === "1";
+  if (!live) {
+    return null;
+  }
+  const raw = env.OPENCLAW_LIVE_PROVIDER_DISCOVERY_TIMEOUT_MS?.trim();
+  if (!raw) {
+    return 15_000;
+  }
+  const parsed = Number(raw);
+  return /^[+]?\d+$/.test(raw) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 15_000;
+}
+
+export function resolveExistingImplicitProviderFromContext(params: {
+  ctx: CatalogContext;
+  providerIds: readonly string[];
+}): ProviderConfig | undefined {
+  for (const configuredProviders of [
+    params.ctx.explicitProviders,
+    params.ctx.config?.models?.providers,
+  ]) {
+    for (const providerId of params.providerIds) {
+      const configured = findNormalizedProviderValue(configuredProviders ?? undefined, providerId);
+      if (configured) {
+        return configured;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function buildPluginCatalogConfig(
   ctx: CatalogContext,
   provider: ProviderPlugin,
@@ -128,6 +162,7 @@ export async function prepareProviderCatalogRun(
   Parameters<typeof runProviderCatalog>[0] & {
     timeoutMs?: number | null;
     finalizeCatalogResult?: (result: ProviderCatalogResult) => ProviderCatalogResult;
+    preparedProfile?: RefreshedCatalogProfile;
   }
 > {
   const { authStore, isActive, preparationAuthority, ...catalogParams } = params;
@@ -141,7 +176,7 @@ export async function prepareProviderCatalogRun(
     await import("./models-config.providers.discovery-auth.runtime.js");
   const failedProfileIds = new Set<string>();
   const reportedOutcomes: ProviderCatalogOutcome[] = [];
-  const { resolveProviderAuth, failures } = await withCurrentReadAuthority(
+  const { resolveProviderAuth, failures, preparedProfile } = await withCurrentReadAuthority(
     preparationAuthority,
     () =>
       prepareProviderCatalogOAuthAuth(
@@ -164,6 +199,7 @@ export async function prepareProviderCatalogRun(
   await withCurrentReadAuthority(preparationAuthority, () => {});
   return {
     ...catalogParams,
+    preparedProfile,
     reportCatalogOutcome: (outcome) => {
       reportedOutcomes.push({ ...outcome });
       params.reportCatalogOutcome?.(outcome);
@@ -262,8 +298,9 @@ export function selectProviderListingObservation(
   );
   const selected = observed[0];
   const same = observed.every(
-    ({ auth }) =>
+    ({ auth, oauthGeneration }) =>
       auth.profileId === selected?.auth.profileId &&
+      oauthGeneration === selected?.oauthGeneration &&
       auth.mode === selected?.auth.mode &&
       (auth.discoveryApiKey ?? auth.apiKey) ===
         (selected?.auth.discoveryApiKey ?? selected?.auth.apiKey),
@@ -272,7 +309,9 @@ export function selectProviderListingObservation(
 }
 
 export function runObservedProviderCatalog(
-  prepared: Parameters<typeof runProviderCatalog>[0],
+  prepared: Parameters<typeof runProviderCatalog>[0] & {
+    preparedProfile?: RefreshedCatalogProfile;
+  },
   observe?: (value: PluginModelCatalogCredentialObservation) => void,
 ) {
   if (!observe) {
@@ -291,10 +330,17 @@ export function runObservedProviderCatalog(
     },
     resolveProviderAuth: (provider, options) => {
       const auth = prepared.resolveProviderAuth(provider, options);
+      const refreshed = prepared.preparedProfile;
       observe({
         method: "auth",
         provider: provider?.trim() || prepared.provider.id,
         auth: { ...auth },
+        ...(refreshed &&
+        auth.mode === "oauth" &&
+        auth.profileId === refreshed.profileId &&
+        auth.discoveryApiKey === refreshed.apiKey
+          ? { oauthGeneration: refreshed.generation }
+          : {}),
       });
       return auth;
     },

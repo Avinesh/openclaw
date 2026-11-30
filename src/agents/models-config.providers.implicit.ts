@@ -9,6 +9,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
   withProviderCatalogExpiry,
@@ -43,6 +44,8 @@ import { mergeProviderModels, type SourceModelFields } from "./models-config.mer
 import {
   buildPluginCatalogConfig,
   prepareProviderCatalogRun,
+  resolveExistingImplicitProviderFromContext,
+  resolveLiveProviderCatalogTimeoutMs,
   runObservedProviderCatalog,
   selectProviderListingObservation,
   reportProviderCatalogSecretFailure,
@@ -94,6 +97,7 @@ type ImplicitProviderParams = {
     authStore: AuthProfileStore,
     observation?: PluginModelCatalogCredentialObservation,
   ) => void;
+  onEmptyListing?: (provider: string, pluginId: string) => void;
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
@@ -104,38 +108,6 @@ type ImplicitProviderContext = ImplicitProviderParams & {
   resolveProviderAuth: ProviderAuthResolver;
   normalizeProviderForScope: (provider: string) => string;
 };
-
-function resolveLiveProviderCatalogTimeoutMs(env: NodeJS.ProcessEnv): number | null {
-  const live =
-    env.OPENCLAW_LIVE_TEST === "1" || env.OPENCLAW_LIVE_GATEWAY === "1" || env.LIVE === "1";
-  if (!live) {
-    return null;
-  }
-  const raw = env.OPENCLAW_LIVE_PROVIDER_DISCOVERY_TIMEOUT_MS?.trim();
-  if (!raw) {
-    return 15_000;
-  }
-  const parsed = Number(raw);
-  return /^[+]?\d+$/.test(raw) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 15_000;
-}
-
-function resolveExistingImplicitProviderFromContext(params: {
-  ctx: ImplicitProviderContext;
-  providerIds: readonly string[];
-}): ProviderConfig | undefined {
-  for (const configuredProviders of [
-    params.ctx.explicitProviders,
-    params.ctx.config?.models?.providers,
-  ]) {
-    for (const providerId of params.providerIds) {
-      const configured = findNormalizedProviderValue(configuredProviders ?? undefined, providerId);
-      if (configured) {
-        return configured;
-      }
-    }
-  }
-  return undefined;
-}
 
 function hasRuntimeProviderCatalog(
   provider: import("../plugins/types.js").ProviderPlugin,
@@ -310,6 +282,7 @@ async function resolvePluginImplicitProviders(
           pluginId: provider.pluginId ?? manifest?.id,
           normalizedResult,
           includeProvider,
+          listingProviderIds: providerIds ?? catalogProviderRefs,
           outcomes,
           freshListing,
           observations,
@@ -331,6 +304,35 @@ async function resolvePluginImplicitProviders(
       }
       if (!normalizedResult) {
         continue;
+      }
+      // A hook may return only listing evidence, with no provider config to serialize.
+      // Only its selected identities can replace inventory; an absent sibling is not empty.
+      if (pluginId && result.freshListing && outcomes.length && ctx.onEmptyListing) {
+        for (const id of new Set(result.listingProviderIds.map(normalizeProviderId))) {
+          if (!id || isBlockedObjectKey(id) || Object.hasOwn(normalizedResult, id)) {
+            continue;
+          }
+          const scope = outcomes.filter(
+            (outcome) =>
+              ctx.normalizeProviderForScope(outcome.provider) === ctx.normalizeProviderForScope(id),
+          );
+          if (
+            scope.length &&
+            scope.every(
+              (outcome) =>
+                outcome.status === "ready" &&
+                (outcome.listedModelIds ?? outcome.modelIdCatalog?.modelIds)?.length === 0 &&
+                !outcome.modelIdCatalog?.modelIds.length &&
+                includeProvider(
+                  id,
+                  outcome.modelIdCatalog?.baseUrl ??
+                    resolveConfiguredProviderCatalogBaseUrl(ctx.config, id),
+                ),
+            )
+          ) {
+            ctx.onEmptyListing(id, pluginId);
+          }
+        }
       }
       for (const [providerId, implicitProvider] of Object.entries(normalizedResult)) {
         if (

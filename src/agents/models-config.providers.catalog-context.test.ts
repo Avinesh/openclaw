@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import {
   normalizePluginDiscoveryResult,
@@ -22,12 +23,21 @@ import {
   createOAuthRefreshCredential,
 } from "./auth-profiles/credential-fixtures.test-support.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveApiKeyForProfile } from "./auth-profiles/oauth.js";
 import {
   loadSelectedProviderAccountCatalog,
   prepareProviderCatalogRun,
+  runObservedProviderCatalog,
 } from "./models-config.providers.catalog-context.js";
 import type { ProviderAuthResolver } from "./models-config.providers.secret-helpers.js";
+import {
+  getPluginModelCatalogBinding,
+  type PluginModelCatalogCredentialObservation,
+} from "./plugin-model-catalog-binding.js";
 
 vi.mock("./auth-profiles/oauth.js", () => ({ resolveApiKeyForProfile: vi.fn() }));
 
@@ -251,7 +261,7 @@ it("does not start OAuth refresh after catalog preparation closes during runtime
   expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
 });
 
-it("passes refreshed OAuth grant metadata to the catalog", async () => {
+it("binds the catalog to the refreshed OAuth generation and passes its grant metadata", async () => {
   const agentDir = tempDirs.make("catalog-oauth-grant-");
   const profileId = "openai:sharing";
   const credential = createOAuthRefreshCredential({
@@ -262,6 +272,7 @@ it("passes refreshed OAuth grant metadata to the catalog", async () => {
   const refreshed = {
     ...credential,
     access: "refreshed-access",
+    refresh: "refreshed-generation",
     expires: Date.now() + 600_000,
     authFlow: undefined,
   };
@@ -292,7 +303,35 @@ it("passes refreshed OAuth grant metadata to the catalog", async () => {
     }),
     resolveProviderApiKey: () => ({ apiKey: undefined }),
   });
-  await runProviderCatalog(prepared);
+  let observation: PluginModelCatalogCredentialObservation | undefined;
+  await runObservedProviderCatalog(prepared, (value) => {
+    observation = value;
+  });
+  expect(observation).toBeDefined();
+  const facts = {
+    config: {},
+    env: {},
+    credentials: {},
+    pluginId: "openai",
+    provider: "openai",
+    method: "auth" as const,
+    metadata: createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "openai", providers: ["openai"] }],
+    }),
+  };
+  const saved = getPluginModelCatalogBinding({ ...facts, authStore: store, observation });
+  expect(saved).toBeDefined();
+  const restored = (current: typeof credential) =>
+    getPluginModelCatalogBinding({
+      ...facts,
+      authStore: createAuthProfileStoreFixture({ [profileId]: current }),
+    });
+  const ended = (current: typeof credential) =>
+    createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential: current }));
+  expect(restored(refreshed)).toBe(saved);
+  expect(restored(ended(refreshed))).toBe(saved);
+  expect(restored(credential)).not.toBe(saved);
+  expect(restored(ended(credential))).not.toBe(saved);
   expect(observedAuth).toEqual({
     apiKey: "oauth-marker",
     discoveryApiKey: refreshed.access,

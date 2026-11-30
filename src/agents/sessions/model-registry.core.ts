@@ -33,6 +33,7 @@ import {
   resolveModelRegistryRequestAuth,
   hasModelRegistryConfiguredAuth,
   resolveModelRegistryProviderApiKey,
+  resolveModelRegistryProviderAuthStatus,
 } from "./model-registry-request-auth.js";
 import {
   createRegistryRuntimeModel,
@@ -58,7 +59,8 @@ import {
   type ProviderRequestConfig,
   type CustomModelsResult,
   readGeneratedPluginModelCatalogProviders,
-  readModelRegistryPluginCatalogs,
+  readDiskCatalogs,
+  resolveRegistryCatalogAuth,
   type RegistryProviderSources,
   type ModelRegistryCatalogAuth,
   type ResolvedRequestAuth,
@@ -224,7 +226,7 @@ export class ModelRegistry {
   ): Promise<ModelRegistry> {
     const prepared =
       options.pluginCatalogs === undefined && options.includePluginCatalogs !== false
-        ? await readModelRegistryPluginCatalogs(modelsJsonPath, options)
+        ? await readDiskCatalogs(authStorage, modelsJsonPath, options)
         : undefined;
     return new ModelRegistry(authStorage, modelsJsonPath, options, undefined, prepared);
   }
@@ -280,9 +282,9 @@ export class ModelRegistry {
 
   async refreshAsync(): Promise<void> {
     if (this.reloadPluginCatalogs && this.modelsJsonPath) {
-      const prepared = await readModelRegistryPluginCatalogs(this.modelsJsonPath, {
+      const prepared = await readDiskCatalogs(this.authStorage, this.modelsJsonPath, {
+        ...this.catalogAuth,
         config: this.config,
-        env: this.catalogAuth.env,
         modelsJsonContents: this.modelsJsonContents,
       });
       this.pluginCatalogs = prepared.catalogs;
@@ -449,11 +451,17 @@ export class ModelRegistry {
   ): CustomModelsResult {
     let providers: RegistryProviderSources = {};
     const errors: string[] = [];
+    const catalogAuth = resolveRegistryCatalogAuth(
+      this.catalogAuth,
+      this.authStorage,
+      pluginCatalogs,
+    );
     for (const pluginCatalog of pluginCatalogs) {
       const result = this.loadCustomModels(
         `sqlite:plugin-model-catalog/${pluginCatalog.pluginId}`,
         {
           catalogPluginId: pluginCatalog.pluginId,
+          catalogAuth,
           liveProviderIds: pluginCatalog.liveProviderIds,
           contents: pluginCatalog.contents,
           includePluginCatalogs: false,
@@ -472,6 +480,7 @@ export class ModelRegistry {
     modelsJsonPath: string,
     options: {
       catalogPluginId?: string;
+      catalogAuth?: ModelRegistryCatalogAuth;
       liveProviderIds?: readonly string[];
       contents?: string;
       includePluginCatalogs?: boolean;
@@ -510,7 +519,7 @@ export class ModelRegistry {
               catalogPluginId: options.catalogPluginId,
               liveProviderIds: options.liveProviderIds,
               hasAuth: (provider) => this.authStorage.hasAuth(normalizeProviderId(provider)),
-              ...this.catalogAuth,
+              ...options.catalogAuth,
               config: this.config,
               parsedCatalog: parsed,
               pluginMetadataSnapshot: this.pluginMetadataSnapshot,
@@ -659,30 +668,11 @@ export class ModelRegistry {
    * This intentionally does not execute command-backed config values.
    */
   getProviderAuthStatus(provider: string): AuthStatus {
-    const providerRequestConfig = this.providerRequestConfigs.get(provider);
-    if (providerRequestConfig?.auth === "aws-sdk") {
-      return { configured: true, source: "models_json_key", label: providerRequestConfig.auth };
-    }
-
-    const authStatus = this.authStorage.getAuthStatus(provider);
-    if (authStatus.source) {
-      return authStatus;
-    }
-
-    const providerApiKey = providerRequestConfig?.apiKey;
-    if (!providerApiKey) {
-      return authStatus;
-    }
-
-    if (providerApiKey.startsWith("!")) {
-      return { configured: true, source: "models_json_command" };
-    }
-
-    if (process.env[providerApiKey]) {
-      return { configured: true, source: "environment", label: providerApiKey };
-    }
-
-    return { configured: true, source: "models_json_key" };
+    return resolveModelRegistryProviderAuthStatus(
+      provider,
+      this.providerRequestConfigs.get(provider),
+      this.authStorage,
+    );
   }
 
   getProviderDisplayName(provider: string): string {

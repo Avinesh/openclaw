@@ -61,6 +61,7 @@ import {
 import {
   applyAuthStorageData,
   assertAuthStorageSecretRefsMaterialized,
+  authStorageCatalogReaders,
   materializeAuthStorageStore,
   projectAuthoritativeAuthStorageData,
 } from "./auth-storage-projection.js";
@@ -177,6 +178,10 @@ class SqliteAuthStorageBackend implements StorageBackend {
     this.scope.assertCredentialReady(source, baseUrl);
   }
 
+  get catalogStore(): AuthProfileStore {
+    return materializeAuthStorageStore(this.scope.store, this.resolveMaterializedRuntimeStores());
+  }
+
   private captureCredentialSources(store: RuntimeAuthProfileStore, databasePath?: string): void {
     const persisted = new Set(store.runtimePersistedProfileIds ?? []);
     this.credentialSources = new Map(
@@ -196,6 +201,7 @@ class SqliteAuthStorageBackend implements StorageBackend {
         return source ? [[credential.provider, source]] : [];
       }),
     );
+    this.scope.store = store;
   }
 
   read(): string {
@@ -327,6 +333,13 @@ export class AuthStorage {
     private readonly config?: OpenClawConfig,
   ) {
     this.storage = storage;
+    if (storage instanceof SqliteAuthStorageBackend) {
+      authStorageCatalogReaders.set(this, () =>
+        this.getCanonicalLoadError()
+          ? undefined
+          : { authStore: storage.catalogStore, credentials: this.getAll() },
+      );
+    }
     if (data) {
       this.setData(data);
     } else {

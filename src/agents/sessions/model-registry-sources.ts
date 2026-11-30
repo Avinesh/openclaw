@@ -10,6 +10,7 @@ import { canAccess } from "../../infra/path-existence.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
@@ -17,12 +18,16 @@ import { getPluginModelCatalogBinding } from "../plugin-model-catalog-binding.js
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
 import { filterGeneratedPluginModelCatalogProviders } from "../plugin-model-catalog.js";
+import { authStorageCatalogReaders } from "./auth-storage-projection.js";
+import type { AuthStorageData } from "./auth-storage-types.js";
+import type { AuthStorage } from "./auth-storage.core.js";
 import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
 
-export type ModelRegistryCatalogAuth = Pick<
-  Parameters<typeof getPluginModelCatalogBinding>[0],
-  "authStore" | "credentials"
-> & { env?: NodeJS.ProcessEnv };
+export type ModelRegistryCatalogAuth = {
+  authStore?: AuthProfileStore;
+  credentials?: Readonly<AuthStorageData>;
+  env?: NodeJS.ProcessEnv;
+};
 
 export type RegistryProviderSources = Record<
   string,
@@ -92,6 +97,30 @@ function mergeCompat(
     }
   }
   return merged;
+}
+
+export async function readDiskCatalogs(
+  authStorage: AuthStorage,
+  modelsJsonPath: string,
+  options: Parameters<typeof readModelRegistryPluginCatalogs>[1] & ModelRegistryCatalogAuth,
+) {
+  const result = await readModelRegistryPluginCatalogs(modelsJsonPath, options);
+  if (result.catalogs.length && !options.authStore && authStorageCatalogReaders.has(authStorage)) {
+    // The disk catalog can outlive an account change through another SDK instance.
+    await authStorage.reloadAsync();
+  }
+  return result;
+}
+
+export function resolveRegistryCatalogAuth(
+  captured: ModelRegistryCatalogAuth,
+  authStorage: AuthStorage,
+  pluginCatalogs: readonly PersistedPluginModelCatalog[],
+): ModelRegistryCatalogAuth {
+  // Prepared runtimes supply their generation directly; SDK callers supply the canonical AuthStorage.
+  return !captured.authStore && pluginCatalogs.length
+    ? { ...captured, ...authStorageCatalogReaders.get(authStorage)?.() }
+    : captured;
 }
 
 export async function readModelRegistryPluginCatalogs(

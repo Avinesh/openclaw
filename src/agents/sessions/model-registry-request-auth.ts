@@ -106,6 +106,36 @@ export async function resolveModelRegistryRequestAuth(params: {
 }
 
 /** Provider-only callers share the same native-only credential boundary as model requests. */
+export function resolveModelRegistryProviderAuthStatus(
+  provider: string,
+  providerRequestConfig: ProviderRequestConfig | undefined,
+  authStorage: Pick<AuthStorage, "getAuthStatus">,
+): ReturnType<AuthStorage["getAuthStatus"]> {
+  if (providerRequestConfig?.auth === "aws-sdk") {
+    return { configured: true, source: "models_json_key", label: providerRequestConfig.auth };
+  }
+
+  const authStatus = authStorage.getAuthStatus(provider);
+  if (authStatus.source) {
+    return authStatus;
+  }
+
+  const providerApiKey = providerRequestConfig?.apiKey;
+  if (!providerApiKey) {
+    return authStatus;
+  }
+
+  if (providerApiKey.startsWith("!")) {
+    return { configured: true, source: "models_json_command" };
+  }
+
+  if (process.env[providerApiKey]) {
+    return { configured: true, source: "environment", label: providerApiKey };
+  }
+
+  return { configured: true, source: "models_json_key" };
+}
+
 export async function resolveModelRegistryProviderApiKey(params: {
   provider: string;
   readProviderConfig: () => ProviderRequestConfig | undefined;

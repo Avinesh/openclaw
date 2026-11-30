@@ -30,6 +30,8 @@ export type PluginModelCatalogCredentialObservation = {
   method: "apiKey" | "auth";
   provider: string;
   auth: { apiKey?: string; discoveryApiKey?: string; profileId?: string; mode?: string };
+  /** Generation of the bearer actually handed to the hook after a catalog-owned refresh. */
+  oauthGeneration?: string;
 };
 
 /** Only the resolver name and opaque comparison digest leave this boundary. */
@@ -131,14 +133,15 @@ export function getPluginModelCatalogBinding(params: {
   const profile = profileId ? authStore.profiles[profileId] : undefined;
   let key = auth.discoveryApiKey;
   if (profileId && profile?.type === "oauth") {
+    const refreshed = observation?.oauthGeneration;
     if (
       profile.oauthRef ||
       !profile.refresh ||
-      ((observation || !isOAuthRefreshFence(profile)) && key !== profile.access)
+      (!refreshed && (observation || !isOAuthRefreshFence(profile)) && key !== profile.access)
     ) {
       return undefined;
     }
-    key = readOAuthRefreshGenerationDigest({ profileId, credential: profile });
+    key = refreshed ?? readOAuthRefreshGenerationDigest({ profileId, credential: profile });
   }
   const ambient = params.credentials?.[realm];
   if (
@@ -210,6 +213,14 @@ export function getPluginModelCatalogBinding(params: {
   }
   const { manifestHash, sourceSnapshot, sourceAdmissions, installRecordHash, packageBuild } =
     installed;
+  // Provider-scoped base URL overrides can select a different catalog with the very same
+  // credential. Bind those source slots, not unrelated (and often volatile) process variables.
+  const ambientBaseUrls = Object.fromEntries(
+    [provider, realm, target, pluginId].map((id) => {
+      const name = id.toUpperCase().replaceAll("-", "_") + "_BASE_URL";
+      return [name, env[name]?.trim()];
+    }),
+  );
   const digest = fingerprintPreparedRuntimeFacts({
     provider,
     realm,
@@ -238,6 +249,7 @@ export function getPluginModelCatalogBinding(params: {
       ]),
     ),
     routes,
+    ambientBaseUrls,
     pluginEntry,
     configEnv: config.env,
     envRefs,

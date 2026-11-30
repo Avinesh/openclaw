@@ -8,6 +8,10 @@ import { secretRefKey } from "../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../secrets/runtime-auth-profile-owner.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
+import {
+  isOAuthRefreshFence,
+  readOAuthRefreshGenerationDigest,
+} from "./auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type {
   ProviderApiKeyResolver,
@@ -154,7 +158,9 @@ export async function prepareProviderCatalogOAuthAuth(
   const failedProfileIds: string[] = [];
   const failures: Array<{ profileId: string; message: string }> = [];
   let failedAuthFlow: string | undefined;
-  let preparedProfile: { profileId: string; apiKey: string; authFlow?: string } | undefined;
+  let preparedProfile:
+    | { profileId: string; apiKey: string; authFlow?: string; generation?: string }
+    | undefined;
   // Let an admitted refresh finish persisting its rotation, but do not start
   // another candidate after the catalog owner closes preparation admission.
   while (isActive()) {
@@ -181,11 +187,20 @@ export async function prepareProviderCatalogOAuthAuth(
         allowProfileFallback: false,
       });
       if (resolved?.apiKey) {
+        const credential = resolved.credential;
         preparedProfile = {
           profileId: auth.profileId,
           apiKey: resolved.apiKey,
-          authFlow:
-            resolved.credential?.type === "oauth" ? resolved.credential.authFlow : undefined,
+          authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+          generation:
+            resolved.profileId === auth.profileId &&
+            credential?.type === "oauth" &&
+            !credential.oauthRef &&
+            credential.refresh &&
+            !isOAuthRefreshFence(credential) &&
+            credential.access === resolved.apiKey
+              ? readOAuthRefreshGenerationDigest({ profileId: resolved.profileId, credential })
+              : undefined,
         };
         break;
       }
@@ -230,5 +245,5 @@ export async function prepareProviderCatalogOAuthAuth(
         }
       : auth;
   };
-  return { resolveProviderAuth: resolvePreparedProviderAuth, failures };
+  return { resolveProviderAuth: resolvePreparedProviderAuth, failures, preparedProfile };
 }
