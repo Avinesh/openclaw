@@ -5,6 +5,7 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   createOpenClawTestState,
@@ -130,6 +131,68 @@ it("preserves manual catalog bytes when the existing file cannot be read", async
   await expect(ensureConfigured()).rejects.toBe(readError);
   expect(faultTriggered).toBe(true);
   expect(await fs.readFile(rootPath)).toEqual(originalBytes);
+});
+
+it("withdraws only the successful empty listing from the saved catalog", async () => {
+  const ids = ["local", "offline", "skipped", "other-account", "outside"];
+  const saved = { ...native, models: [modelDefinition("shared")] };
+  const oldProviders = Object.fromEntries(ids.map((id) => [id, saved]));
+  const fingerprints = Object.fromEntries(ids.map((id) => [id, id]));
+  const otherOwner = JSON.stringify({
+    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+    listingFingerprints: { foreign: "foreign" },
+    providers: { foreign: saved },
+  });
+  await replacePersistedPluginModelCatalogs({
+    agentDir,
+    env: state.env,
+    pluginCatalogWrites: {
+      "plugins/family/catalog.json": JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        listingFingerprints: fingerprints,
+        providers: oldProviders,
+      }),
+      "plugins/foreign/catalog.json": otherOwner,
+    },
+  });
+  const outcomes: ProviderCatalogOutcome[] = [
+    {
+      provider: "local",
+      status: "ready",
+      modelIdCatalog: { baseUrl: saved.baseUrl, modelIds: [] },
+    },
+    { provider: "offline", status: "unavailable" },
+    { provider: "other-account", profileId: "a", status: "ready", listedModelIds: [] },
+    { provider: "other-account", profileId: "b", status: "ready", listedModelIds: ["shared"] },
+    { provider: "outside", status: "ready", listedModelIds: [] },
+    { provider: "foreign", status: "ready", listedModelIds: [] },
+  ];
+  discoverProviders.mockResolvedValue([
+    {
+      id: "local",
+      label: "local",
+      auth: [],
+      pluginId: "family",
+      catalog: { order: "simple", run: async () => ({ providers: {}, outcomes }) },
+    } satisfies ProviderPlugin,
+  ]);
+  await ensureModels({}, agentDir, {
+    env: state.env,
+    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        { id: "family", providers: ids },
+        { id: "foreign", providers: ["foreign"] },
+      ],
+    }),
+    providerDiscoveryProviderIds: ids.filter((id) => id !== "outside"),
+  });
+  const disk = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  const family = JSON.parse(disk.find(({ pluginId }) => pluginId === "family")!.contents);
+  expect(family.providers).toEqual({ ...oldProviders, local: { models: [] } });
+  expect(family.listingFingerprints).toEqual(
+    Object.fromEntries(ids.slice(1).map((id) => [id, id])),
+  );
+  expect(disk.find(({ pluginId }) => pluginId === "foreign")?.contents).toBe(otherOwner);
 });
 
 it("keeps manual, implicit, and generated ids literal across replanning", async () => {
