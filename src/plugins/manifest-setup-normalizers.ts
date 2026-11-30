@@ -149,7 +149,6 @@ export function normalizeManifestSetup(value: unknown): PluginManifestSetup | un
           id,
           authMethods: normalizeOptionalTrimmedStringList(entry.authMethods),
           envVars: normalizeOptionalTrimmedStringList(entry.envVars),
-          catalogEnvVars: normalizeOptionalTrimmedStringList(entry.catalogEnvVars),
           authEvidence: normalizeManifestObjectList<PluginManifestSetupProviderAuthEvidence>(
             entry.authEvidence,
             (rawEvidence) => {

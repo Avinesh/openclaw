@@ -1,4 +1,5 @@
 // Provider discovery contract helpers define reusable discovery tests for provider plugins.
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,18 +28,19 @@ type DiscoveryContractOptions = {
   githubCopilotRegisterRuntimeModuleId?: string;
 };
 
-function setRuntimeAuthStore(store?: AuthProfileStore) {
-  ensureAuthProfileStoreMock.mockReturnValue(store ?? { version: 1, profiles: {} });
+function setRuntimeAuthStore(store: AuthProfileStore = { version: 1, profiles: {} }) {
+  ensureAuthProfileStoreMock.mockReturnValue(store);
   listProfilesForProviderMock.mockImplementation(
     (authStore: AuthProfileStore, providerId: string) =>
       Object.entries(authStore.profiles)
         .filter(([, credential]) => credential.provider === providerId)
         .map(([profileId]) => profileId),
   );
+  return store;
 }
 
 function setProfile(profileId: string, credential: AuthProfileStore["profiles"][string]) {
-  setRuntimeAuthStore({ version: 1, profiles: { [profileId]: credential } });
+  return setRuntimeAuthStore({ version: 1, profiles: { [profileId]: credential } });
 }
 
 function installCatalogFetch(ids: string[]) {
@@ -260,14 +262,12 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
     it.each(["profile", "env"])(
       "observes the %s source token, not the exchanged catalog bearer",
       async (source) => {
-        const { runObservedProviderCatalog } =
-          await import("../../agents/models-config.providers.catalog-context.js");
+        const { runProviderCatalogWithTimeout } =
+          await import("../../agents/models-config.providers.implicit.js");
         const id = "github-copilot";
         const profile = oauth(id, Date.now() + 3_600_000);
         const profileId = source === "profile" ? id + ":github" : undefined;
-        if (profileId) {
-          setProfile(profileId, profile);
-        }
+        const store = profileId ? setProfile(profileId, profile) : setRuntimeAuthStore();
         const githubToken = profileId ? profile.refresh : "github-env-token";
         const env = profileId
           ? { COPILOT_GITHUB_DOMAIN: "lab.ghe.com" }
@@ -279,26 +279,29 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
         const data = profileId ? [{ ...model, model_picker_enabled: true }] : [];
         const wire = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data }));
         const observe = vi.fn();
-        const listed = await runObservedProviderCatalog(
-          {
-            provider: getProvider(id),
-            config: {},
-            env,
-            resolveProviderApiKey: () => ({ apiKey: undefined }),
-            resolveProviderAuth: noAuth,
-          },
-          observe,
-        );
+        const listed = await runProviderCatalogWithTimeout({
+          provider: getProvider(id),
+          config: {},
+          env,
+          agentDir: "/fixture",
+          authStore: store,
+          timeoutMs: null,
+          resolveProviderApiKey: () => ({ apiKey: undefined }),
+          resolveProviderAuth: noAuth,
+          observeCredential: observe,
+        });
         expect(observe).toHaveBeenCalledExactlyOnceWith({
           method: "source",
           provider: id,
-          auth: { discoveryApiKey: githubToken, profileId },
-          enterpriseUrl: undefined,
+          auth: { tokenDigest: sha256Hex(githubToken), profileId, enterpriseUrl: undefined },
         });
-        expect(resolveCopilotRuntimeAuthMock.mock.calls[0]?.[0]).toMatchObject({
+        expect(observe).toHaveBeenCalledBefore(resolveCopilotRuntimeAuthMock);
+        const exchange = {
           githubToken,
           env,
-        });
+          githubDomain: profileId ? "lab.ghe.com" : "github.com",
+        };
+        expect(resolveCopilotRuntimeAuthMock).toHaveBeenCalledWith(exchange);
         expect(new Headers(wire.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
           "Bearer " + bearer,
         );

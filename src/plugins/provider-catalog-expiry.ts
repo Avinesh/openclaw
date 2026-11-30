@@ -3,12 +3,19 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelServingContextLimit } from "../agents/model-serving-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
+export type CatalogSourceCredential = {
+  tokenDigest: string;
+  profileId?: string;
+  enterpriseUrl?: string;
+};
+
 type CatalogExpiryCapture = {
   providers: Map<string, number>;
   servingLimits: Map<string, ModelServingContextLimit[]>;
   observedServingLimits?: ModelServingContextLimit[];
   refreshKeys?: Set<string>;
   expiresAt?: number;
+  observeSource?: (source: CatalogSourceCredential) => void;
   discoveryBudget?: {
     timeoutMs: number | null;
     deadlineMs: number;
@@ -26,6 +33,7 @@ export async function withProviderCatalogDiscoveryBudget<T>(
   timeoutMs: number | null,
   load: () => Promise<T>,
   providerTimeouts?: Readonly<Record<string, number>>,
+  observeSource?: CatalogExpiryCapture["observeSource"],
 ): Promise<T> {
   const parent = capture.getStore();
   const current: CatalogExpiryCapture = {
@@ -33,6 +41,7 @@ export async function withProviderCatalogDiscoveryBudget<T>(
       providers: new Map(),
       servingLimits: new Map(),
     }),
+    observeSource,
     discoveryBudget: {
       providerTimeouts: providerTimeouts ?? parent?.discoveryBudget?.providerTimeouts,
       timeoutMs:
@@ -140,4 +149,9 @@ export function recordLiveCatalogExpiry(expiresAt: number): void {
   if (current) {
     current.expiresAt = Math.min(current.expiresAt ?? Infinity, expiresAt);
   }
+}
+
+/** The plugin retains the credential; only comparison evidence crosses into the collector. */
+export function recordCatalogSourceCredential(source: CatalogSourceCredential): void {
+  capture.getStore()?.observeSource?.(source);
 }

@@ -298,14 +298,28 @@ export function selectProviderListingObservation(
         ready.some((outcome) => !outcome.profileId || outcome.profileId === auth.profileId)),
   );
   const selected = observed[0];
-  const same = observed.every(
-    ({ auth, oauthGeneration }) =>
-      auth.profileId === selected?.auth.profileId &&
-      oauthGeneration === selected?.oauthGeneration &&
-      auth.mode === selected?.auth.mode &&
-      (auth.discoveryApiKey ?? auth.apiKey) ===
-        (selected?.auth.discoveryApiKey ?? selected?.auth.apiKey),
-  );
+  const same =
+    selected &&
+    observed.every((attempt) => {
+      if (attempt.auth.profileId !== selected.auth.profileId) {
+        return false;
+      }
+      if (attempt.method === "source" || selected.method === "source") {
+        return (
+          attempt.method === "source" &&
+          selected.method === "source" &&
+          attempt.auth.tokenDigest === selected.auth.tokenDigest &&
+          attempt.auth.enterpriseUrl === selected.auth.enterpriseUrl
+        );
+      }
+      const { auth, oauthGeneration } = attempt;
+      return (
+        oauthGeneration === selected.oauthGeneration &&
+        auth.mode === selected.auth.mode &&
+        (auth.discoveryApiKey ?? auth.apiKey) ===
+          (selected.auth.discoveryApiKey ?? selected.auth.apiKey)
+      );
+    });
   return same ? selected : undefined;
 }
 
@@ -320,13 +334,6 @@ export function runObservedProviderCatalog(
   }
   return runProviderCatalog({
     ...prepared,
-    observeSourceToken: ({ token, profileId, enterpriseUrl }) =>
-      observe({
-        method: "source",
-        provider: prepared.provider.id,
-        auth: { discoveryApiKey: token, profileId },
-        enterpriseUrl,
-      }),
     resolveProviderApiKey: (provider) => {
       const auth = prepared.resolveProviderApiKey(provider);
       observe({

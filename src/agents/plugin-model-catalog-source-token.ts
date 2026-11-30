@@ -1,7 +1,10 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GITHUB_COPILOT_DOMAIN_ENV } from "../../extensions/github-copilot/api.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { canResolveEnvSecretRefInReadOnlyPath } from "../plugin-sdk/secret-ref-readonly.internal.js";
 import type { PluginManifestSetupProvider } from "../plugins/manifest-types.js";
+import type { CatalogSourceCredential } from "../plugins/provider-catalog-expiry.js";
 import {
   readOAuthRefreshGenerationDigest,
   isOAuthRefreshFence,
@@ -32,7 +35,7 @@ export function fingerprintProviderSourceTokenSelection(params: {
   markers: PreparedApiKeyMarkers;
   nativeKey?: string;
   hasCurrentAccount: boolean;
-  observation?: { auth: { discoveryApiKey?: string; profileId?: string }; enterpriseUrl?: string };
+  observation?: CatalogSourceCredential;
 }): string | undefined {
   const { provider, realm, config, env, setup, store, lookup, observation } = params;
   const direct = [
@@ -45,9 +48,8 @@ export function fingerprintProviderSourceTokenSelection(params: {
   }
   let matches =
     !observation ||
-    (!observation.auth.profileId &&
-      Boolean(observation.auth.discoveryApiKey) &&
-      direct.includes(observation.auth.discoveryApiKey));
+    (!observation.profileId &&
+      direct.some((value) => value && sha256Hex(value) === observation.tokenDigest));
   const profiles = [];
   const unfenced = [];
   for (const [id, credential] of Object.entries(store.profiles)) {
@@ -86,9 +88,9 @@ export function fingerprintProviderSourceTokenSelection(params: {
             : credential.key
     )?.trim();
     if (
-      observation?.auth.profileId === id &&
+      observation?.profileId === id &&
       value &&
-      value === observation.auth.discoveryApiKey &&
+      sha256Hex(value) === observation.tokenDigest &&
       oauth?.enterpriseUrl === observation.enterpriseUrl &&
       !(oauth && isOAuthRefreshFence(oauth))
     ) {
@@ -119,7 +121,7 @@ export function fingerprintProviderSourceTokenSelection(params: {
     // Provider insertion order and host eligibility can differ. Preserve the lone
     // ended generation, but never hide its withdrawal when a sibling can take over.
     candidates: hasAlternative ? unfenced : profiles.map(([id]) => id),
-    route: setup.catalogEnvVars?.map((name) => env[name]),
+    route: [env[GITHUB_COPILOT_DOMAIN_ENV]],
     order:
       findNormalizedProviderValue(store.order, realm) ??
       findNormalizedProviderValue(config.auth?.order, realm),

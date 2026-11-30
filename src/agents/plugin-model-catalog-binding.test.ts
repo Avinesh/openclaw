@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import * as metadataReaders from "../plugins/plugin-metadata-snapshot-required.js";
 import {
@@ -28,12 +29,12 @@ function saveListing(provider: string, baseUrl: string, facts: BindingFacts) {
 }
 
 it("replays only a matching source selection, including ended sign-ins, without loading manifests", () => {
-  const provider = "source-fixture";
+  const provider = "github-copilot";
   const profileId = provider + ":b";
   const credential = oauth(provider, Date.now() + 3_600_000);
   const baseUrl = "https://models.example";
-  const setup = { id: provider, envVars: ["SOURCE_KEY"], catalogEnvVars: ["SOURCE_DOMAIN"] };
-  const env = { SOURCE_DOMAIN: "lab.example" };
+  const setup = { id: provider, envVars: ["COPILOT_GITHUB_TOKEN"] };
+  const env = { COPILOT_GITHUB_DOMAIN: "lab.ghe.com" };
   const store = authStore({ [profileId]: credential });
   const facts = {
     config: {},
@@ -41,18 +42,14 @@ it("replays only a matching source selection, including ended sign-ins, without 
     metadata: pluginOwnerSnapshot(provider, provider, { setup: { providers: [setup] } }),
     authStore: store,
   };
-  const save = (
-    discoveryApiKey: string,
-    selectedProfile?: string,
-    overrides?: Partial<BindingFacts>,
-  ) =>
+  const save = (token: string, selectedId?: string, overrides?: Partial<BindingFacts>) =>
     saveListing(provider, baseUrl, {
       ...facts,
       ...overrides,
       observation: {
         method: "source",
         provider,
-        auth: { discoveryApiKey, profileId: selectedProfile },
+        auth: { tokenDigest: sha256Hex(token), profileId: selectedId },
       },
     });
   using scan = vi.spyOn(metadataReaders, "listOpenClawPluginManifestMetadataRuntime");
@@ -74,8 +71,8 @@ it("replays only a matching source selection, including ended sign-ins, without 
     saved.providers,
   );
   expect(saved.restore({ authStore: account({ refresh: "source-B" }) })).toEqual({});
-  expect(saved.restore({ env: { ...env, SOURCE_KEY: "overriding-account" } })).toEqual({});
-  expect(saved.restore({ env: { SOURCE_DOMAIN: "other.example" } })).toEqual({});
+  expect(saved.restore({ env: { ...env, COPILOT_GITHUB_TOKEN: "account-B" } })).toEqual({});
+  expect(saved.restore({ env: { COPILOT_GITHUB_DOMAIN: "other.ghe.com" } })).toEqual({});
   const fenced = createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }));
   const ended = { [profileId]: fenced };
   expect(saved.restore({ credentials: {}, authStore: authStore(ended) })).toEqual(saved.providers);

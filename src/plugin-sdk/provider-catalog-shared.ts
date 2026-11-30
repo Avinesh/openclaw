@@ -15,6 +15,7 @@ export type {
 } from "../plugins/types.js";
 
 export { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
+export { recordCatalogSourceCredential } from "../plugins/provider-catalog-expiry.js";
 
 export {
   clearLiveCatalogCacheForTests,

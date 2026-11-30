@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { canResolveEnvSecretRefInReadOnlyPath } from "../plugin-sdk/secret-ref-readonly.internal.js";
 import type { InstalledPluginIndexRecord } from "../plugins/installed-plugin-index-types.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import type { CatalogSourceCredential } from "../plugins/provider-catalog-expiry.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import {
   isOAuthRefreshFence,
@@ -27,14 +28,15 @@ import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.finger
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 import type { AuthStorageData } from "./sessions/auth-storage-types.js";
 
-export type PluginModelCatalogCredentialObservation = {
-  method: "apiKey" | "auth" | "source";
-  enterpriseUrl?: string;
-  provider: string;
-  auth: { apiKey?: string; discoveryApiKey?: string; profileId?: string; mode?: string };
-  /** Generation of the bearer actually handed to the hook after a catalog-owned refresh. */
-  oauthGeneration?: string;
-};
+export type PluginModelCatalogCredentialObservation =
+  | { method: "source"; provider: string; auth: CatalogSourceCredential }
+  | {
+      method: "apiKey" | "auth";
+      provider: string;
+      auth: { apiKey?: string; discoveryApiKey?: string; profileId?: string; mode?: string };
+      /** Generation of the bearer actually handed to the hook after a catalog-owned refresh. */
+      oauthGeneration?: string;
+    };
 
 /** Only the resolver name and opaque comparison digest leave this boundary. */
 export function getPluginModelCatalogBinding(params: {
@@ -88,10 +90,16 @@ export function getPluginModelCatalogBinding(params: {
     return undefined;
   }
 
-  let auth = observation?.auth;
+  let auth = observation?.method === "source" ? undefined : observation?.auth;
   if (method === "source") {
     const setup = plugin.setup?.providers?.find((entry) => entry.id === target);
-    if (!setup) {
+    // Only the bundled Copilot catalog runs the observed GitHub token exchange.
+    if (
+      !setup ||
+      plugin.origin !== "bundled" ||
+      pluginId !== "github-copilot" ||
+      target !== pluginId
+    ) {
       return undefined;
     }
     const ambient = params.credentials?.[realm];
@@ -103,7 +111,7 @@ export function getPluginModelCatalogBinding(params: {
       setup,
       store: authStore,
       lookup,
-      observation,
+      observation: observation?.method === "source" ? observation.auth : undefined,
       markers: prepareCatalogAuthLookup(config, env, lookup.metadataSnapshot).markers,
       hasCurrentAccount: Boolean(ambient),
       nativeKey: ambient?.type === "api_key" && ambient.nativeAuth ? ambient.key : undefined,
@@ -154,7 +162,7 @@ export function getPluginModelCatalogBinding(params: {
   const profile = profileId ? authStore.profiles[profileId] : undefined;
   let key = auth.discoveryApiKey;
   if (profileId && profile?.type === "oauth") {
-    const refreshed = observation?.oauthGeneration;
+    const refreshed = observation?.method !== "source" ? observation?.oauthGeneration : undefined;
     if (
       profile.oauthRef ||
       !profile.refresh ||

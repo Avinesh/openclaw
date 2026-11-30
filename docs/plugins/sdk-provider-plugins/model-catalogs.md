@@ -104,15 +104,6 @@ Rows without capability metadata follow the filtering rule for unknown rows abov
 Provider-specific capability trees, such as Anthropic's Messages thinking and
 effort metadata, are translated by the provider projection before shared admission.
 
-A catalog hook that selects its own setup token instead of calling a context auth
-resolver can report that token through `ctx.observeSourceToken` before exchanging it.
-Use this only for a configured key, a declared setup credential environment variable,
-or the first stored profile (explicit profile order takes precedence). Declare other
-environment variables that affect the listing under `setup.providers[].catalogEnvVars`;
-these variables do not activate the provider. The host checks the observed token and
-profile against captured source facts and saves only a fingerprint. If it can't
-reproduce the selection offline, it won't restore that listing.
-
 Passive model-list reads that wait for a configuration replacement resume against
 the newly committed catalog and configuration. They do not retry with the retired
 configuration. Exact runtime acquisitions remain bound to their requested configuration.

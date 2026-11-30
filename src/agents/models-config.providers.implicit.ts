@@ -397,7 +397,7 @@ export async function runProviderCatalogWithTimeout(
     observeCredential?: (observation: PluginModelCatalogCredentialObservation) => void;
   },
 ): Promise<Awaited<ReturnType<typeof runProviderCatalog>> | undefined> {
-  const timeoutMs = params.timeoutMs;
+  const { timeoutMs, observeCredential } = params;
   let active = true;
   const isActive = () => active && params.isActive?.() !== false;
   const catalogParams = {
@@ -414,7 +414,7 @@ export async function runProviderCatalogWithTimeout(
     if (!isActive()) {
       return undefined;
     }
-    const result = await runObservedProviderCatalog(prepared, params.observeCredential);
+    const result = await runObservedProviderCatalog(prepared, observeCredential);
     if (!isActive()) {
       return undefined;
     }
@@ -434,6 +434,10 @@ export async function runProviderCatalogWithTimeout(
       timeoutMs || null,
       runCatalog,
       providerTimeouts,
+      observeCredential &&
+        ((auth) =>
+          isActive() &&
+          observeCredential({ method: "source", provider: params.provider.id, auth })),
     );
     if (!timeoutMs) {
       return await catalogRun;

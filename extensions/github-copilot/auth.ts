@@ -1,8 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type {
-  ProviderCatalogContext,
-  ProviderPrepareDynamicModelContext,
-} from "openclaw/plugin-sdk/plugin-entry";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { ProviderPrepareDynamicModelContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   coerceSecretRef,
   ensureAuthProfileStoreAsync,
@@ -12,6 +10,7 @@ import {
   resolveAuthProfileOrder,
   type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
+import type { recordCatalogSourceCredential } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { isOAuthRefreshFence } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import {
   resolveConfiguredSecretInputWithFallback,
@@ -27,16 +26,18 @@ type GithubTokenContext = {
   env: NodeJS.ProcessEnv;
   profileId?: string;
   authProfileMode?: ProviderPrepareDynamicModelContext["authProfileMode"];
-  observeSourceToken?: ProviderCatalogContext["observeSourceToken"];
 };
 
-export async function resolveFirstGithubToken(params: GithubTokenContext) {
+export async function resolveFirstGithubToken(
+  params: GithubTokenContext,
+  recordSource?: typeof recordCatalogSourceCredential,
+) {
   const store = await ensureAuthProfileStoreAsync(params.agentDir, { allowKeychainPrompt: false });
   const selected = await selectGithubToken(params, store);
-  if (selected.githubToken) {
+  if (recordSource && selected.githubToken) {
     const profile = selected.profileId ? store.profiles[selected.profileId] : undefined;
-    params.observeSourceToken?.({
-      token: selected.githubToken,
+    recordSource({
+      tokenDigest: sha256Hex(selected.githubToken),
       profileId: selected.profileId,
       enterpriseUrl: profile?.type === "oauth" ? profile.enterpriseUrl : undefined,
     });

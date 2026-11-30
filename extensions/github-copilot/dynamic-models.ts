@@ -10,7 +10,10 @@ import {
   LiveModelCatalogHttpError,
   runLiveProviderCatalog,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { getCachedLiveCatalogValue } from "openclaw/plugin-sdk/provider-catalog-shared";
+import {
+  getCachedLiveCatalogValue,
+  recordCatalogSourceCredential,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveFirstGithubToken } from "./auth.js";
 import { resolveGithubCopilotDomain } from "./domain.js";
 import {
@@ -82,7 +85,7 @@ export function createGithubCopilotDynamicModelHooks() {
   }
 
   async function runCatalog(ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> {
-    const auth = await resolveFirstGithubToken(ctx);
+    const auth = await resolveFirstGithubToken(ctx, recordCatalogSourceCredential);
     if (!auth.githubToken) {
       return null;
     }
