@@ -157,7 +157,7 @@ export function matchesNonSecretApiKeyMarker(
   if (isKnownMarker) {
     return true;
   }
-  if (includeEnvVarName === false) {
+  if (!includeEnvVarName) {
     return false;
   }
   // Do not treat arbitrary ALL_CAPS values as markers; only recognize the
