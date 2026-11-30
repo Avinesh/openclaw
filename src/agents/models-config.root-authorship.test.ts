@@ -134,10 +134,10 @@ it("preserves manual catalog bytes when the existing file cannot be read", async
 });
 
 it("withdraws only the successful empty listing from the saved catalog", async () => {
-  const ids = ["local", "offline", "skipped", "other-account", "outside"];
+  const familyProviderIds = ["local", "offline", "skipped", "other-account", "outside"];
   const saved = { ...native, models: [modelDefinition("shared")] };
-  const oldProviders = Object.fromEntries(ids.map((id) => [id, saved]));
-  const fingerprints = Object.fromEntries(ids.map((id) => [id, id]));
+  const oldProviders = Object.fromEntries(familyProviderIds.map((id) => [id, saved]));
+  const fingerprints = Object.fromEntries(familyProviderIds.map((id) => [id, id]));
   const otherOwner = JSON.stringify({
     generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
     listingFingerprints: { foreign: "foreign" },
@@ -180,17 +180,17 @@ it("withdraws only the successful empty listing from the saved catalog", async (
     env: state.env,
     pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
       plugins: [
-        { id: "family", providers: ids },
+        { id: "family", providers: familyProviderIds },
         { id: "foreign", providers: ["foreign"] },
       ],
     }),
-    providerDiscoveryProviderIds: ids.filter((id) => id !== "outside"),
+    providerDiscoveryProviderIds: familyProviderIds.filter((id) => id !== "outside"),
   });
   const disk = loadPersistedPluginModelCatalogsReadOnly(agentDir);
   const family = JSON.parse(disk.find(({ pluginId }) => pluginId === "family")!.contents);
   expect(family.providers).toEqual({ ...oldProviders, local: { models: [] } });
   expect(family.listingFingerprints).toEqual(
-    Object.fromEntries(ids.slice(1).map((id) => [id, id])),
+    Object.fromEntries(familyProviderIds.slice(1).map((id) => [id, id])),
   );
   expect(disk.find(({ pluginId }) => pluginId === "foreign")?.contents).toBe(otherOwner);
 });
