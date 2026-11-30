@@ -1,40 +1,24 @@
 // Native projection; unbound scope and snapshot operations stay in store.ts.
 import { nativePluginBindings } from "../../plugins/loader-runtime-load.js";
-// Project operations separately: one public SDK import must not publish every private
-// read scope, prepared writer, and persistence snapshot on the native binding.
-export const createAuthProfileStoreReadScope =
-  nativePluginBindings.authStore.createAuthProfileStoreReadScope;
-export const createAuthProfileStoreReadScopeAsync =
-  nativePluginBindings.authStore.createAuthProfileStoreReadScopeAsync;
-export const updateAuthProfileStoreWithLock =
-  nativePluginBindings.authStore.updateAuthProfileStoreWithLock;
-export const loadAuthProfileStoreForRuntimeAsync =
-  nativePluginBindings.authStore.loadAuthProfileStoreForRuntimeAsync;
-export const prepareAuthProfileProvider = nativePluginBindings.authStore.prepareAuthProfileProvider;
-export const findPersistedAuthProfileCredentialAsync =
-  nativePluginBindings.authStore.findPersistedAuthProfileCredentialAsync;
-export const prepareAuthProfileCredentialRead =
-  nativePluginBindings.authStore.prepareAuthProfileCredentialRead;
-export const withAuthProfileStoreAtEffect =
-  nativePluginBindings.authStore.withAuthProfileStoreAtEffect;
-export const resolvePersistedAuthProfileOwnerAgentDirAsync =
-  nativePluginBindings.authStore.resolvePersistedAuthProfileOwnerAgentDirAsync;
-export const loadAuthProfileStoreForSecretsRuntimeAsync =
-  nativePluginBindings.authStore.loadAuthProfileStoreForSecretsRuntimeAsync;
-export const loadAuthProfileStoreWithoutExternalProfilesAsync =
-  nativePluginBindings.authStore.loadAuthProfileStoreWithoutExternalProfilesAsync;
-export const loadAuthProfileStoreForCatalogAsync =
-  nativePluginBindings.authStore.loadAuthProfileStoreForCatalogAsync;
-export const ensureAuthProfileStoreAsync =
-  nativePluginBindings.authStore.ensureAuthProfileStoreAsync;
-export const ensureAuthProfileStoreWithoutExternalProfilesAsync =
-  nativePluginBindings.authStore.ensureAuthProfileStoreWithoutExternalProfilesAsync;
-export const ensureAuthProfileStoreForLocalUpdateAsync =
-  nativePluginBindings.authStore.ensureAuthProfileStoreForLocalUpdateAsync;
-export const saveAuthProfileStoreWithPreparedOwner =
-  nativePluginBindings.authStore.saveAuthProfileStoreWithPreparedOwner;
-export const saveAuthProfileStoreIfPersistenceSnapshotMatches =
-  nativePluginBindings.authStore.saveAuthProfileStoreIfPersistenceSnapshotMatches;
+export const {
+  createAuthProfileStoreReadScope,
+  createAuthProfileStoreReadScopeAsync,
+  updateAuthProfileStoreWithLock,
+  loadAuthProfileStoreForRuntimeAsync,
+  prepareAuthProfileProvider,
+  findPersistedAuthProfileCredentialAsync,
+  prepareAuthProfileCredentialRead,
+  withAuthProfileStoreAtEffect,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
+  loadAuthProfileStoreForSecretsRuntimeAsync,
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
+  loadAuthProfileStoreForCatalogAsync,
+  ensureAuthProfileStoreAsync,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  ensureAuthProfileStoreForLocalUpdateAsync,
+  saveAuthProfileStoreWithPreparedOwner,
+  saveAuthProfileStoreIfPersistenceSnapshotMatches,
+} = nativePluginBindings.authStore;
 
 /**
  * @deprecated Await loadAuthProfileStoreForRuntimeAsync from openclaw/plugin-sdk/agent-runtime
