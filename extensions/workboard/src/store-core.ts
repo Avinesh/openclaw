@@ -10,6 +10,7 @@ import type {
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { definedFields } from "../record-fields.js";
+import { WorkboardCardConflictError, WorkboardCardNotFoundError } from "./card-errors.js";
 import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-automation.js";
 import { WorkboardBoardStore } from "./store-boards.js";
@@ -223,7 +224,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   protected async requireCard(id: string): Promise<WorkboardCard> {
     const card = await this.get(id);
     if (!card) {
-      throw new Error(`card not found: ${id}`);
+      throw new WorkboardCardNotFoundError(id);
     }
     return card;
   }
@@ -891,10 +892,4 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   }
 }
 
-export class WorkboardCardConflictError extends Error {
-  constructor(readonly current: WorkboardCard) {
-    super("Card changed while you were editing. Review the latest values and retry.");
-    this.name = "WorkboardCardConflictError";
-  }
-}
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
