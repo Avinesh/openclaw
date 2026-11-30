@@ -204,8 +204,8 @@ export function prepareRetainedProviderCatalog(
     retainedInventory.catalog.nativeHostRows = undefined;
   }
   // Changed providers and provisional rows are reacquired by this generation.
-  const unretainedProviders = [...(inventory?.providers.keys() ?? [])].filter(
-    (provider) => !provenProviders.has(provider),
+  const unretainedProviders = new Set(
+    [...(inventory?.providers.keys() ?? [])].filter((provider) => !provenProviders.has(provider)),
   );
   if (
     retainedInventory?.passiveProviderSources?.size &&
@@ -231,18 +231,19 @@ export function prepareRetainedProviderCatalog(
     ]) {
       staticRows.add(keyOf(row));
     }
-    const fullOnly = new Set(
-      retainedInventory.catalog.entries
-        .filter((row) => !row.nativeRuntime && !staticRows.has(keyOf(row)))
-        .map((row) => normalizeProvider(row.provider)),
-    );
-    unretainedProviders.push(...fullOnly.intersection(retainedInventory.passiveProviderSources));
+    // Every retained row has a searched or passive source. Searched providers are already
+    // queued for this plugin change; a full-only row adds its passive provider just once.
+    for (const row of retainedInventory.catalog.entries) {
+      if (!row.nativeRuntime && !staticRows.has(keyOf(row))) {
+        unretainedProviders.add(normalizeProvider(row.provider));
+      }
+    }
   }
   // Only prepared facts escape; callbacks here would retain the previous inventory.
   return {
     retainedInventory,
     providerSources,
-    unretainedProviders,
+    unretainedProviders: [...unretainedProviders],
     inventoryKey,
     nativeSource,
     pluginFingerprint,
