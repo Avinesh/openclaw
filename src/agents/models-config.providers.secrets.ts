@@ -208,14 +208,14 @@ function resolveCatalogDirectAuthMode(
 }
 
 /** Create a resolver over the credential map already selected for one lifecycle generation. */
-export function createProviderApiKeyResolverFromPreparedCredentials(
+export function createCatalogApiKeyResolverFromPreparedCredentials(
   source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   credentials: Readonly<AuthStorageData>,
   config?: OpenClawConfig,
   workspaceDir?: string,
 ): ProviderApiKeyResolver {
-  const resolveConfiguredOrEnvironment = createProviderApiKeyResolver(
+  const resolveConfiguredOrEnvironment = createCatalogApiKeyResolver(
     source,
     env,
     { version: 1, profiles: {} },
@@ -279,7 +279,7 @@ function resolveProviderIdForAuthFromCaches(
 }
 
 /** Create a resolver that returns redacted API-key markers for provider discovery. */
-export function createProviderApiKeyResolver(
+export function createCatalogApiKeyResolver(
   source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   authStore: AuthProfileStore,
@@ -328,7 +328,7 @@ export function createProviderApiKeyResolver(
 }
 
 /** Create a resolver that reports provider auth mode and provenance. */
-export function createProviderAuthResolver(
+export function createCatalogAuthResolver(
   source: CatalogAuthSource,
   env: NodeJS.ProcessEnv,
   authStore: AuthProfileStore,

@@ -13,8 +13,8 @@ import {
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
-  createProviderApiKeyResolver,
-  createProviderAuthResolver,
+  createCatalogApiKeyResolver,
+  createCatalogAuthResolver,
   prepareCatalogAuthLookup,
 } from "./models-config.providers.secrets.js";
 import { capturedCatalogEntrypointIdentity } from "./plugin-model-catalog-entrypoint.js";
@@ -90,7 +90,7 @@ export function getPluginModelCatalogBinding(params: {
   if (!auth) {
     const prepared = prepareCatalogAuthLookup(config, env, lookup.metadataSnapshot);
     try {
-      const resolve = method === "auth" ? createProviderAuthResolver : createProviderApiKeyResolver;
+      const resolve = method === "auth" ? createCatalogAuthResolver : createCatalogApiKeyResolver;
       auth = resolve(
         { prepared },
         env,
