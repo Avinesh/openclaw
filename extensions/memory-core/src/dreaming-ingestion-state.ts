@@ -85,7 +85,7 @@ export function advanceSessionIngestionCheckpoint(
   const ranges: [number, number][] = [];
   if (cursor < file.lineCount) {
     const additions = stagedLines.map((line): [number, number] => [line, line + 1]);
-    for (const [start, end] of [...completedRanges, ...additions].sort((a, b) => a[0] - b[0])) {
+    for (const [start, end] of [...completedRanges, ...additions].toSorted((a, b) => a[0] - b[0])) {
       if (end <= cursor) {
         continue;
       }
