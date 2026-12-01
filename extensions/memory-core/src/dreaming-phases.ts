@@ -3,7 +3,6 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
@@ -13,6 +12,7 @@ import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js
 import { readRecentDreamDiaryEntries } from "./dreaming-dreams-file.js";
 import {
   advanceSessionIngestionCheckpoint,
+  hasHeldSessionHistory,
   readSessionIngestionState,
   writeSessionIngestionState,
   type SessionIngestionState,
@@ -32,29 +32,26 @@ import type {
   RemDreamingConfig,
 } from "./dreaming-phase-types.js";
 import { dedupeEntries, prioritizeLightEntriesByDiaryCoverage } from "./dreaming-snippet-dedupe.js";
-import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import {
   inspectWorkspaceFile,
   listWorkspaceDirectory,
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
+import { recordSessionBackfillRewindBatch } from "./session-backfill-lifecycle.js";
+import { indexHeldEntryIds } from "./session-ingestion-holds.js";
 import { createLegacyProgressReader } from "./session-ingestion-legacy.js";
+import type * as Session from "./session-ingestion-lines.js";
 import {
   appendSessionCorpusLines,
+  listLiveSessionIngestionSources,
   mergeTrackedMessageHashes,
-  resolveSessionAgentsForWorkspace,
   resolveSessionIngestionFileCap,
   scanSessionIngestionSource,
-  sessionExclusionReasons,
-  sessionIngestionSourceFromCorpus,
-  sessionIngestionStateKeyFromCorpus,
+  sessionHoldScope,
   SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP,
   trimTrackedSessionScopes,
   type SessionAdmissionPolicy,
-  type SessionEntryOrigin,
-  type SessionIngestionMessage,
-  type SessionIngestionSource,
 } from "./session-ingestion.js";
 import { compareStoreTimestampDesc, isGenericDailyHeading } from "./short-term-promotion-utils.js";
 import {
@@ -441,7 +438,7 @@ export function filterRecallEntriesWithinLookback(params: {
 type DailyIngestionBatch = {
   day: string;
   results: Array<
-    MemorySearchResult & { identitySnippet?: string; sessionOrigin?: SessionEntryOrigin }
+    MemorySearchResult & { identitySnippet?: string; sessionOrigin?: Session.SessionEntryOrigin }
   >;
 };
 
@@ -463,83 +460,36 @@ async function collectSessionIngestionBatches(params: {
   admissionPolicy?: SessionAdmissionPolicy;
 }) {
   if (!params.cfg) {
-    const nextState = { version: 3 as const, files: {}, seenMessages: {} };
+    const files = Object.fromEntries(
+      Object.entries(params.state.files).filter(([, file]) => hasHeldSessionHistory(file)),
+    );
+    const nextState = { version: 3 as const, files, seenMessages: {} };
     return {
       batches: [],
       nextState,
       changed: JSON.stringify(nextState) !== JSON.stringify(params.state),
     };
   }
-  const agentIds = resolveSessionAgentsForWorkspace({
+  const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
+  const batchByDay = new Map<string, Session.SessionIngestionMessage[]>();
+  const nextSeenMessages: Record<string, string[]> = { ...params.state.seenMessages };
+  const { sortedSources, nextFiles, archives } = await listLiveSessionIngestionSources({
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
-  });
-  const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
-  const batchByDay = new Map<string, SessionIngestionMessage[]>();
-  // A bounded sweep must retain checkpoints for sources it never reaches.
-  // Only a source that was discovered and then proved absent may be removed.
-  const nextFiles = { ...params.state.files };
-  const nextSeenMessages: Record<string, string[]> = { ...params.state.seenMessages };
-  const sources: SessionIngestionSource[] = [];
-  for (const agentId of agentIds) {
-    const knownStateKeys = new Set<string>();
-    const corpus = await listSessionTranscriptCorpusEntriesForAgent(agentId, {
-      config: params.cfg,
-      includeRetainedSqlite: true,
-      includeContentRevision: false,
-    });
-    const forgottenSessionIds = await findForgottenMemorySessionIds({
-      agentId,
-      sessionIds: corpus.map((entry) => entry.sessionId),
-    });
-    const selectedSources: SessionIngestionSource[] = [];
-    for (const entry of corpus) {
-      knownStateKeys.add(sessionIngestionStateKeyFromCorpus(entry));
-      const source = sessionIngestionSourceFromCorpus(entry, "dreaming");
-      if (source) {
-        selectedSources.push(source);
-      }
-    }
-    const excludedReasons = await sessionExclusionReasons(
-      selectedSources,
-      params.admissionPolicy,
-      forgottenSessionIds,
-    );
-    for (const source of selectedSources) {
-      const excludedReason = excludedReasons.get(source);
-      if (excludedReason) {
-        // Record exclusion before reading transcript content; the empty
-        // fingerprint makes removing the policy re-admit this session.
-        nextFiles[source.stateKey] = {
-          mtimeMs: source.buildOptions.updatedAtMs ?? 0,
-          size: 0,
-          contentHash: "",
-          lineCount: 0,
-          lastContentLine: 0,
-          excludedReason,
-        };
-        continue;
-      }
-      sources.push(source);
-    }
-    // Complete corpus enumeration proves which owned checkpoints are stale;
-    // foreign backfill checkpoints belong to a separate lifecycle.
-    for (const stateKey of Object.keys(nextFiles)) {
-      if (stateKey.startsWith(`${agentId}:`) && !knownStateKeys.has(stateKey)) {
-        delete nextFiles[stateKey];
-      }
-    }
-  }
-  const sortedSources = sources.toSorted((a, b) => {
-    if (a.agentId !== b.agentId) {
-      return a.agentId.localeCompare(b.agentId);
-    }
-    return a.sessionPath.localeCompare(b.sessionPath);
+    files: params.state.files,
+    admissionPolicy: params.admissionPolicy,
   });
 
   let remaining = SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP;
   const perFileCap = resolveSessionIngestionFileCap(sortedSources.length);
-  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir);
+  const rewind: Parameters<typeof recordSessionBackfillRewindBatch>[0]["candidates"] = [];
+  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir, {
+    sources: archives,
+    files: nextFiles,
+    seenMessages: nextSeenMessages,
+    rewind,
+  });
+  const holds = indexHeldEntryIds(params.state.files);
   for (const source of sortedSources) {
     if (remaining <= 0) {
       break;
@@ -548,13 +498,14 @@ async function collectSessionIngestionBatches(params: {
     const scan = await scanSessionIngestionSource({
       source,
       previous: params.state.files[source.stateKey],
+      knownHolds: holds.get(sessionHoldScope(source)),
       readLegacyProgress,
       seenMessages: nextSeenMessages,
       timezone: params.timezone,
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),
     });
-    if (scan.status === "absent") {
+    if (scan.status === "absent" && !hasHeldSessionHistory(nextFiles[source.stateKey])) {
       delete nextFiles[source.stateKey];
     } else if (scan.fileState) {
       nextFiles[source.stateKey] = advanceSessionIngestionCheckpoint(scan.fileState);
@@ -573,6 +524,7 @@ async function collectSessionIngestionBatches(params: {
     );
     remaining -= scan.candidates.length;
   }
+  await recordSessionBackfillRewindBatch({ workspaceDir: params.workspaceDir, candidates: rewind });
   const trimmedSeenMessages = trimTrackedSessionScopes(nextSeenMessages);
   const batches: DailyIngestionBatch[] = [];
   for (const day of [...batchByDay.keys()].toSorted()) {

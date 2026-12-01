@@ -15,7 +15,7 @@ import {
 } from "./memory-entry-origins.js";
 import { inspectWorkspaceFile } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import type { SessionEntryOrigin } from "./session-ingestion.js";
+import type { SessionEntryOrigin } from "./session-ingestion-lines.js";
 import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 import {

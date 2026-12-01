@@ -11,6 +11,7 @@ import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
 export const DREAMING_DAILY_INGESTION_NAMESPACE = "dreaming-daily-ingestion";
 export const DREAMING_SESSION_INGESTION_FILES_NAMESPACE = "dreaming-session-ingestion-files";
+export const DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE = "dreaming-session-ingestion-holds";
 export const DREAMING_SESSION_INGESTION_SEEN_NAMESPACE = "dreaming-session-ingestion-seen";
 export const SESSION_BACKFILL_REWIND_NAMESPACE = "session-backfill-rewind";
 export const DREAMING_MEMORY_BACKUP_NAMESPACE = "dreaming-memory-backups";
@@ -94,6 +95,10 @@ export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
     maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    // Evicting a checkpoint or one of its held-history chunks could replay a retired turn.
+    ...(namespace === DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE
+      ? { overflowPolicy: "reject-new" }
+      : {}),
   });
 }
 

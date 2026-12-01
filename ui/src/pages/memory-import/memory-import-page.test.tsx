@@ -762,6 +762,46 @@ describe("MemoryImportPage", () => {
     ]);
   });
 
+  it.each([
+    { status: "positions-only", uncertainContentIndexes: [4, 7], held: true },
+    { status: "snapshot-changed", heldPrefixLines: 3, held: true },
+    { status: "positions-only", held: false },
+  ])("distinguishes held history from exhausted eligible work: %j", async ({ held, ...report }) => {
+    const empty = {
+      days: 0,
+      candidates: 0,
+      staged: 0,
+      perDay: [],
+      legacyProgress: [{ source: "research:sessions/research/planning", ...report }],
+    };
+    const request = createRequest({
+      "migrations.memory.plan": () => createPlan(),
+      "memory.sessionBackfill.preview": () => ({ ...empty, truncated: false }),
+      "memory.sessionBackfill.apply": () => ({
+        ...empty,
+        cursor: { advanced: false, exhausted: true, hasMore: false },
+      }),
+    });
+    const page = await mountPage(createContext(request));
+    await waitForButton(page, "backfill-preview");
+    findButton(page, "backfill-preview")!.click();
+    await waitForMemoryImport(() => expect(page.textContent).toContain("Candidates: 0"));
+    const previewHeld = page.textContent?.includes("held back");
+    findButton(page, "backfill-apply")!.click();
+    await waitForMemoryImport(() =>
+      expect(findButton(page, "backfill-apply")!.textContent).toBe("Apply"),
+    );
+    expect(page.textContent).toContain("0 session candidates processed");
+    expect(previewHeld).toBe(held);
+    expect(page.textContent?.includes("held back")).toBe(held);
+    expect(page.textContent).toContain(
+      held ? "Eligible history processed" : "promotion happens via dreaming",
+    );
+    expect(
+      request.mock.calls.filter(([method]) => method === "memory.sessionBackfill.apply"),
+    ).toHaveLength(1);
+  });
+
   it("applies backfill chunks until a call returns zero new candidates", async () => {
     let applyCalls = 0;
     const request = createRequest({
@@ -774,6 +814,13 @@ describe("MemoryImportPage", () => {
             candidates: 3,
             staged: 2,
             perDay: [{ day: "2026-07-01", candidateCount: 3, sample: [] }],
+            legacyProgress: [
+              {
+                source: "research:sessions/research/planning",
+                status: "snapshot-changed",
+                heldPrefixLines: 2,
+              },
+            ],
             cursor: { advanced: true, exhausted: false, hasMore: true },
           };
         }
@@ -800,9 +847,10 @@ describe("MemoryImportPage", () => {
     findButton(page, "backfill-apply")?.click();
 
     await waitForMemoryImport(() =>
-      expect(page.textContent).toContain("3 staged; promotion happens via dreaming"),
+      expect(page.textContent).toContain("Eligible history processed · 3 staged"),
     );
     expect(applyCalls).toBe(3);
+    expect(page.textContent).toContain("held back");
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
 
@@ -814,7 +862,8 @@ describe("MemoryImportPage", () => {
     }
     setDate(from, "2026-07-01");
     flush();
-    expect(page.textContent).not.toContain("3 staged; promotion happens via dreaming");
+    expect(page.textContent).not.toContain("Eligible history processed");
+    expect(page.textContent).not.toContain("held back");
   });
 
   it("confirms rollback and surfaces gateway errors", async () => {

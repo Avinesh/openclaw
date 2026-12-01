@@ -150,16 +150,17 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
     const lines = entry.content.split("\n");
     return {
       status: scan.status,
-      scannedEndIndex: scan.scannedEndIndex,
+      scannedEndIndex: scan.fileState?.lastContentLine,
       fileState: scan.fileState && {
         contentHash: scan.fileState.contentHash,
         lineCount: scan.fileState.lineCount,
         lastContentLine: scan.fileState.lastContentLine,
       },
-      candidates: scan.candidates.map(({ sessionOrigin: _origin, ...candidate }) => {
+      candidates: scan.candidates.map(({ sessionOrigin: _origin, entryId, ...candidate }) => {
         const { contentIndex: i, scope, snippet } = candidate;
         const n = entry.lineMap[i]!;
         const id = asOptionalRecord(events[n - 1])?.id;
+        expect(entryId).toBe(id);
         const time = entry.messageTimestampsMs[i];
         const identity = ["main", sessionId, id, i - entry.lineMap.indexOf(n), time, lines[i]];
         expect(candidate.hash).toBe(

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import {
   asNullableRecord,
@@ -6,6 +7,7 @@ import {
 import {
   DREAMING_DAILY_INGESTION_NAMESPACE,
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+  DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE,
   DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
   readMemoryCoreWorkspaceEntries,
   SESSION_SEEN_HASHES_PER_CHUNK,
@@ -61,6 +63,8 @@ export type DailyIngestionState = {
   files: Record<string, DailyIngestionFileState>;
 };
 
+export type LegacyEntryHold = { scope: string; hashes: string };
+
 export type SessionIngestionFileState = {
   mtimeMs: number;
   size: number;
@@ -75,8 +79,17 @@ export type SessionIngestionFileState = {
   completedRanges?: [number, number][];
   /** Release progress is positional only. Listed indexes are held, not attributed to an ID. */
   legacyUncertainContentIndexes?: number[];
+  /** The replacement was observed, not staged. Only its witnessed suffix can contain new turns. */
+  legacyRewrite?: { heldLines: number; witness: string };
+  legacyEntryHold?: LegacyEntryHold;
   excludedReason?: string;
 };
+
+export function hasHeldSessionHistory(file?: SessionIngestionFileState) {
+  return Boolean(
+    file?.legacyRewrite || file?.legacyEntryHold || file?.legacyUncertainContentIndexes?.length,
+  );
+}
 
 export function advanceSessionIngestionCheckpoint(
   file: SessionIngestionFileState,
@@ -173,9 +186,13 @@ export async function writeDailyIngestionState(
 export async function readSessionIngestionState(
   workspaceDir: string,
 ): Promise<SessionIngestionState> {
-  const [files, seenChunks] = await Promise.all([
-    readMemoryCoreWorkspaceEntries<SessionIngestionFileState>({
+  const [files, protectedFiles, seenChunks] = await Promise.all([
+    readMemoryCoreWorkspaceEntries<unknown>({
       namespace: DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+      workspaceDir,
+    }),
+    readMemoryCoreWorkspaceEntries<unknown>({
+      namespace: DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE,
       workspaceDir,
     }),
     readMemoryCoreWorkspaceEntries<{ scope: string; index: number; hashes: string[] }>({
@@ -190,11 +207,51 @@ export async function readSessionIngestionState(
     }
     seenMessages[value.scope] = [...(seenMessages[value.scope] ?? []), ...value.hashes];
   }
-  const normalizedFiles = normalizeIngestionFiles(files, (file) => {
+  const chunks = new Map(
+    protectedFiles.flatMap(({ key, value }) =>
+      typeof value === "string" ? [[key, value] as const] : [],
+    ),
+  );
+  const normalizedFiles = normalizeIngestionFiles([...files, ...protectedFiles], (snapshot) => {
+    let file = snapshot;
+    if (Array.isArray(snapshot.holdChunks)) {
+      const json = snapshot.holdChunks
+        .map((key: unknown) => {
+          const chunk = typeof key === "string" ? chunks.get(key) : undefined;
+          if (chunk === undefined) {
+            throw new Error("Missing held session checkpoint chunk");
+          }
+          return chunk;
+        })
+        .join("");
+      const restored = asNullableRecord(JSON.parse(json));
+      if (!restored) {
+        throw new Error("Invalid held session checkpoint");
+      }
+      file = { ...snapshot, ...restored };
+    }
     const lineCount = asNonNegativeFiniteNumber(Math.floor(Number(file.lineCount))) ?? 0;
     const lastContentLine =
       asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
+    const rewrite = asNullableRecord(file.legacyRewrite);
+    const hold = asNullableRecord(file.legacyEntryHold);
     return {
+      ...(rewrite &&
+      typeof rewrite.heldLines === "number" &&
+      Number.isSafeInteger(rewrite.heldLines) &&
+      rewrite.heldLines >= 0 &&
+      rewrite.heldLines <= lineCount &&
+      typeof rewrite.witness === "string"
+        ? {
+            legacyRewrite: {
+              heldLines: rewrite.heldLines,
+              witness: rewrite.witness,
+            },
+          }
+        : {}),
+      ...(hold && typeof hold.scope === "string" && typeof hold.hashes === "string"
+        ? { legacyEntryHold: { scope: hold.scope, hashes: hold.hashes } }
+        : {}),
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
       ...(typeof file.entryIdsHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(file.entryIdsHash)
         ? { entryIdsHash: file.entryIdsHash }
@@ -257,11 +314,51 @@ export async function writeSessionIngestionState(
       }),
     ),
   );
+  const chunks = new Map<string, string>();
+  const files: { key: string; value: SessionIngestionFileState }[] = [];
+  const protectedFiles: { key: string; value: unknown }[] = [];
+  for (const [key, file] of Object.entries(state.files)) {
+    if (!hasHeldSessionHistory(file)) {
+      files.push({ key, value: file });
+      continue;
+    }
+    // Released readers still need their cursor. The protected checkpoint owns the full state.
+    const { mtimeMs, size, contentHash, lineCount, lastContentLine } = file;
+    files.push({ key, value: { mtimeMs, size, contentHash, lineCount, lastContentLine } });
+    const { legacyEntryHold, legacyUncertainContentIndexes, completedRanges, ...snapshot } = file;
+    const json = JSON.stringify({
+      legacyEntryHold,
+      legacyUncertainContentIndexes,
+      completedRanges,
+    });
+    // A plugin-state value is limited to 1 MiB including its JSON envelope. Slice JSON text
+    // by UTF-16 units so even non-ASCII chunks fit, and keep small checkpoints inline.
+    const chunkSize = 256 * 1024;
+    if (json.length <= chunkSize) {
+      protectedFiles.push({ key, value: file });
+      continue;
+    }
+    const holdChunks: string[] = [];
+    for (let i = 0; i < json.length; i += chunkSize) {
+      const value = json.slice(i, i + chunkSize);
+      const chunkKey = createHash("sha256").update(value, "utf16le").digest("hex");
+      chunks.set(chunkKey, value);
+      holdChunks.push(chunkKey);
+    }
+    protectedFiles.push({ key, value: { ...snapshot, holdChunks } });
+  }
+  // Save the proof before replacing any released checkpoint. Write immutable chunks first;
+  // the workspace store removes orphan rows only after publishing every reference.
+  await writeMemoryCoreWorkspaceEntries<unknown>({
+    namespace: DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE,
+    workspaceDir,
+    entries: [...Array.from(chunks, ([key, value]) => ({ key, value })), ...protectedFiles],
+  });
   const writes = [
     writeMemoryCoreWorkspaceEntries({
       namespace: DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
       workspaceDir,
-      entries: Object.entries(state.files).map(([key, value]) => ({ key, value })),
+      entries: files,
     }),
     writeMemoryCoreWorkspaceEntries({
       namespace: DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,

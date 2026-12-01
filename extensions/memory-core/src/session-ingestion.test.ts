@@ -110,11 +110,40 @@ describe("session ingestion", () => {
       recordLine("replacement", "Different pressure reading.") + recordLine("append", text),
     );
     expect(await scan({ previous: released })).toMatchObject({
-      status: "snapshot-changed",
       candidates: [],
-      fileState: released,
+      fileState: { legacyRewrite: { heldLines: 2 } },
     });
   });
+
+  it.each([true, false])(
+    "admits only new turns after observing a rewrite (backfill=%s)",
+    async (verifyContent) => {
+      const { archiveFile, scan } = await createArchive();
+      const source = corpusSource({ sessionFile: archiveFile })!;
+      const options = { source, verifyContent };
+      const text = "Keep the pressure readings.";
+      await fs.writeFile(archiveFile, recordLine("a", text) + recordLine("b", text));
+      const fixedTime = new Date("2026-04-06T00:00:00.000Z");
+      await fs.utimes(archiveFile, fixedTime, fixedTime);
+      const { entryIdsHash: _ids, ...release } = checkpoint(await scan(options));
+      const migrated = checkpoint(await scan({ ...options, previous: release }));
+      await fs.writeFile(archiveFile, recordLine("a", text) + recordLine("d", text));
+      await fs.utimes(archiveFile, fixedTime, fixedTime);
+      const observed = await scan({ ...options, previous: migrated });
+      expect(observed.candidates).toEqual([]);
+      await fs.appendFile(
+        archiveFile,
+        recordLine("b", text) + recordLine("d", text) + recordLine("new", text),
+      );
+      const appended = await scan({ ...options, previous: checkpoint(observed) });
+      expect(appended.candidates.map(({ lineNumber }) => lineNumber)).toEqual([5]);
+      await fs.appendFile(
+        archiveFile,
+        recordLine("new", "A copied turn with revised text.") + recordLine("", text),
+      );
+      expect((await scan({ ...options, previous: checkpoint(appended) })).candidates).toEqual([]);
+    },
+  );
 
   it("resumes an append after consuming one snapshot line", async () => {
     const { archiveFile, scan } = await createArchive();

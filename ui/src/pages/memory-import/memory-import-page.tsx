@@ -19,6 +19,7 @@ import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { hasHeldBackfillHistory } from "./backfill-result.ts";
 import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
 import type {
@@ -465,10 +466,11 @@ export function MemoryImportPage() {
           days: 0,
           candidates: 0,
           staged: 0,
-          complete: false,
+          status: "running",
         };
         state.backfillProgress = progress;
         const processedDays = new Set<string>();
+        let heldHistory = false;
         while (true) {
           const chunk = await requestBackfill("apply");
           if (!isCurrent()) {
@@ -487,11 +489,13 @@ export function MemoryImportPage() {
           for (const day of chunk.perDay) {
             processedDays.add(day.day);
           }
+          heldHistory ||= hasHeldBackfillHistory(chunk);
           progress = {
             days: processedDays.size,
             candidates: progress.candidates + chunk.candidates,
             staged: progress.staged + chunk.staged,
-            complete: chunk.candidates === 0,
+            status:
+              chunk.candidates > 0 ? "running" : heldHistory ? "complete-with-holds" : "complete",
           };
           state.backfillProgress = progress;
           publish();

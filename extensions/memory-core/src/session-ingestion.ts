@@ -1,21 +1,15 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
+  listSessionTranscriptCorpusEntriesForAgent,
   loadMemorySessionMetadataBatchAsync,
   sessionPathForFile,
   statSessionEntry,
-  streamSessionEntry,
-  type SessionEntryPage,
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  formatMemoryDreamingDay,
-  resolveMemoryDreamingWorkspaces,
-} from "openclaw/plugin-sdk/memory-core-host-status";
+import { resolveMemoryDreamingWorkspaces } from "openclaw/plugin-sdk/memory-core-host-status";
 import {
   appendRegularFile,
   assertNoSymlinkParentsSync,
@@ -28,74 +22,45 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION,
+  hasHeldSessionHistory,
+  type LegacyEntryHold,
   type SessionIngestionFileState,
 } from "./dreaming-ingestion-state.js";
 import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
+import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
+import { holdMatchingSessionCopies, mergeHeldEntryIds } from "./session-ingestion-holds.js";
+import {
+  scanSessionEntryLines,
+  type SessionLineSelection,
+  type SessionIngestionSource,
+  type SessionIngestionMessage,
+  type SessionIngestionCandidate,
+  type SessionEntryOrigin,
+  type LegacySessionLine,
+} from "./session-ingestion-lines.js";
 
 export const SESSION_CORPUS_RELATIVE_DIR = path.join("memory", ".dreams", "session-corpus");
 export const SESSION_INGESTION_SCORE = 0.58;
 export const SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP = 240;
 const SESSION_INGESTION_MAX_MESSAGES_PER_FILE = 80;
 const SESSION_INGESTION_MIN_MESSAGES_PER_FILE = 12;
-const SESSION_INGESTION_MIN_SNIPPET_CHARS = 12;
-const SESSION_INGESTION_MAX_SNIPPET_CHARS = 280;
 const SESSION_INGESTION_MAX_TRACKED_SCOPES = 2048;
-type BuildSessionEntryOptions = NonNullable<Parameters<typeof streamSessionEntry>[1]>;
-
-export type SessionEntryOrigin = {
-  agentId: string;
-  sessionId: string;
-  sessionKey?: string;
-};
-
 export type SessionAdmissionPolicy = {
   hookExternalContentSources: string[];
   channels: string[];
   chatTypes: string[];
 };
 
-export type SessionIngestionMessage = {
-  day: string;
-  snippet: string;
-  rendered: string;
-  provenance: NonNullable<MemorySearchResult["provenance"]>;
-  sessionOrigin?: SessionEntryOrigin;
-};
-
-export type SessionIngestionSource = {
-  agentId: string;
-  absolutePath: string;
-  foreign: boolean;
-  contentRevision?: string;
-  sessionPath: string;
-  stateKey: string;
-  scope: string;
-  buildOptions: BuildSessionEntryOptions;
-  sessionOrigin?: SessionEntryOrigin;
-};
-
-export type SessionIngestionCandidate = SessionIngestionMessage & {
-  contentIndex: number;
-  hash: string;
-  lineNumber: number;
-  scope: string;
-  stateKey: string;
-};
-
 type SessionIngestionScan = {
-  status: "absent" | "excluded" | "unavailable" | "unchanged" | "snapshot-changed" | "scanned";
+  status: "absent" | "excluded" | "unavailable" | "unchanged" | "scanned";
   candidates: SessionIngestionCandidate[];
   fileState?: SessionIngestionFileState;
   progressBlockIndex?: number;
-  uncertainHashes?: string[];
-  scannedEndIndex: number;
 };
 
-type DayDisposition = "include" | "skip" | "block";
-
-export function resolveSessionAgentsForWorkspace(params: {
+function resolveSessionAgentsForWorkspace(params: {
   cfg: OpenClawConfig;
   workspaceDir: string;
 }): string[] {
@@ -265,8 +230,84 @@ export async function sessionExclusionReasons(
   return reasons;
 }
 
-export function sessionIngestionStateKeyFromCorpus(entry: SessionTranscriptCorpusEntry): string {
-  return `${entry.agentId}:${sessionPathFromCorpus(entry)}`;
+export async function listLiveSessionIngestionSources(params: {
+  cfg: OpenClawConfig;
+  workspaceDir: string;
+  files: Record<string, SessionIngestionFileState>;
+  admissionPolicy?: SessionAdmissionPolicy;
+}) {
+  const agentIds = resolveSessionAgentsForWorkspace(params);
+  const nextFiles = { ...params.files };
+  const sources: SessionIngestionSource[] = [];
+  const archives: SessionIngestionSource[] = [];
+  for (const agentId of agentIds) {
+    const knownStateKeys = new Set<string>();
+    const corpus = await listSessionTranscriptCorpusEntriesForAgent(agentId, {
+      config: params.cfg,
+      includeRetainedSqlite: true,
+      includeContentRevision: false,
+    });
+    const forgottenSessionIds = await findForgottenMemorySessionIds({
+      agentId,
+      sessionIds: corpus.map((entry) => entry.sessionId),
+    });
+    const selectedSources: SessionIngestionSource[] = [];
+    const retained: SessionIngestionSource[] = [];
+    for (const entry of corpus) {
+      knownStateKeys.add(`${entry.agentId}:${sessionPathFromCorpus(entry)}`);
+      const source = sessionIngestionSourceFromCorpus(entry, "dreaming");
+      if (source) {
+        selectedSources.push(source);
+      } else if (entry.transcriptSource !== "sqlite") {
+        const previous = params.files[`${agentId}:sessions/${agentId}/${entry.sessionId}`];
+        if (previous && !previous.entryIdsHash) {
+          const archive = sessionIngestionSourceFromCorpus(entry, "backfill");
+          if (archive) {
+            retained.push(archive);
+          }
+        }
+      }
+    }
+    const excludedReasons = await sessionExclusionReasons(
+      [...selectedSources, ...retained],
+      params.admissionPolicy,
+      forgottenSessionIds,
+    );
+    archives.push(...retained.filter((source) => !excludedReasons.has(source)));
+    for (const source of selectedSources) {
+      const excludedReason = excludedReasons.get(source);
+      if (excludedReason) {
+        // Record exclusion before reading transcript content; the empty
+        // fingerprint makes removing the policy re-admit this session.
+        const previous = params.files[source.stateKey];
+        nextFiles[source.stateKey] =
+          excludedReason !== "forgotten" && previous && hasHeldSessionHistory(previous)
+            ? { ...previous, excludedReason }
+            : {
+                mtimeMs: source.buildOptions.updatedAtMs ?? 0,
+                size: 0,
+                contentHash: "",
+                lineCount: 0,
+                lastContentLine: 0,
+                excludedReason,
+              };
+        continue;
+      }
+      sources.push(source);
+    }
+    // Prune ordinary stale checkpoints. An absent source can still identify a held turn in a copy.
+    for (const stateKey of Object.keys(nextFiles)) {
+      if (
+        stateKey.startsWith(`${agentId}:`) &&
+        !knownStateKeys.has(stateKey) &&
+        !hasHeldSessionHistory(nextFiles[stateKey])
+      ) {
+        delete nextFiles[stateKey];
+      }
+    }
+  }
+
+  return { sortedSources: sources.toSorted(compareSessionIngestionSources), nextFiles, archives };
 }
 
 export function foreignSessionIngestionSource(
@@ -284,14 +325,6 @@ export function foreignSessionIngestionSource(
     scope: `archive:${agentId}:${normalizedPath}`,
     buildOptions: { sessionKind: "interactive" },
   };
-}
-
-function normalizeSessionCorpusSnippet(value: string): string {
-  return truncateUtf16Safe(value.replace(/\s+/g, " ").trim(), SESSION_INGESTION_MAX_SNIPPET_CHARS);
-}
-
-function hashSessionMessageId(value: string): string {
-  return createHash("sha1").update(value).digest("hex");
 }
 
 async function statSessionSource(source: SessionIngestionSource) {
@@ -319,34 +352,37 @@ async function statSessionSource(source: SessionIngestionSource) {
     : null;
 }
 
-export type LegacySessionLine = {
-  contentIndex: number;
-  hash: string;
-  observedAt: number;
-  rendered?: string;
-  priorScopeSeen: boolean;
-};
-
 export type LegacySessionProgressReader = (params: {
   file: SessionIngestionFileState;
-  agentId: string;
-  stateKey: string;
-  scope: string;
+  source: SessionIngestionSource;
+  previous: SessionIngestionFileState;
+  observedPrefixIds: string | undefined;
   lines: LegacySessionLine[];
   seen: ReadonlySet<string>;
-}) => Promise<SessionIngestionFileState>;
+}) => Promise<{ file: SessionIngestionFileState; adoptCopies?: () => void }>;
 
-export async function scanSessionIngestionSource(params: {
-  source: SessionIngestionSource;
-  previous?: SessionIngestionFileState;
-  seenMessages: Record<string, string[]>;
-  timezone?: string;
-  maxCandidates?: number;
-  verifyContent?: boolean;
-  readLegacyProgress: LegacySessionProgressReader;
-  acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
-  classifyDay: (day: string) => DayDisposition;
-}): Promise<SessionIngestionScan> {
+export function compareSessionIngestionSources(
+  left: SessionIngestionSource,
+  right: SessionIngestionSource,
+): number {
+  return (
+    left.agentId.localeCompare(right.agentId) || left.sessionPath.localeCompare(right.sessionPath)
+  );
+}
+
+export function sessionHoldScope(source: SessionIngestionSource): string {
+  const origin = source.sessionOrigin;
+  return origin ? JSON.stringify([origin.agentId, origin.sessionId]) : source.scope;
+}
+
+export async function scanSessionIngestionSource(
+  params: SessionLineSelection & {
+    previous?: SessionIngestionFileState;
+    verifyContent?: boolean;
+    knownHolds?: readonly LegacyEntryHold[];
+    readLegacyProgress: LegacySessionProgressReader;
+  },
+): Promise<SessionIngestionScan> {
   const emptyScan = (
     status: SessionIngestionScan["status"],
     fileState?: SessionIngestionFileState,
@@ -354,13 +390,15 @@ export async function scanSessionIngestionSource(params: {
     status,
     candidates: [],
     ...(fileState ? { fileState } : {}),
-    scannedEndIndex: fileState?.lastContentLine ?? 0,
   });
   const fingerprint = await statSessionSource(params.source);
   if (fingerprint === null) {
     return emptyScan("absent");
   }
+  const needsHoldWitness =
+    params.previous?.legacyUncertainContentIndexes?.length && !params.previous.legacyEntryHold;
   if (
+    !hasHeldSessionHistory(params.previous) &&
     !params.verifyContent &&
     fingerprint &&
     params.previous?.mtimeMs === fingerprint.mtimeMs &&
@@ -374,281 +412,140 @@ export async function scanSessionIngestionSource(params: {
   // Appends usually keep the checkpoint's prefix: scan from its end while streaming, and only
   // rescan from the start when the completed export shows the prefix changed.
   const previous =
-    params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
-  if (params.previous && !previous && params.previous.lineCount > 0) {
-    return emptyScan("snapshot-changed", params.previous);
-  }
-  const first = await scanSessionEntryLines(params, previous?.lastContentLine ?? 0, previous);
+    params.previous?.contentHash || params.previous?.lineCount ? params.previous : undefined;
+  const first = await scanSessionEntryLines(params, { previous });
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
     return emptyScan("unavailable", params.previous);
   }
-  const { summary } = first;
-  const fileFingerprint = {
-    mtimeMs: Math.floor(Math.max(0, summary.revisionMs ?? summary.mtimeMs)),
-    size: Math.floor(Math.max(0, summary.size)),
-  };
-  const terminalState = {
-    ...fileFingerprint,
-    contentHash: summary.hash.trim(),
-    entryIdsHash: first.entryIdsHash,
-    lineCount: summary.lineCount,
-    lastContentLine: summary.lineCount,
-  };
+  const { summary, file } = first;
+  const sameExport = (other: typeof first) =>
+    other.file.contentHash === file.contentHash &&
+    other.file.entryIdsHash === file.entryIdsHash &&
+    other.file.size === file.size;
+  const terminalState = { ...file, lastContentLine: summary.lineCount };
   if (summary.generatedByDreamingNarrative || summary.generatedByCronRun) {
-    return emptyScan("excluded", terminalState);
+    return emptyScan(
+      "excluded",
+      hasHeldSessionHistory(params.previous) ? params.previous : terminalState,
+    );
   }
   if (
-    params.previous?.mtimeMs === fileFingerprint.mtimeMs &&
-    params.previous.size === fileFingerprint.size &&
+    !needsHoldWitness &&
+    !params.previous?.excludedReason &&
+    params.previous?.mtimeMs === file.mtimeMs &&
+    params.previous.size === file.size &&
     params.previous.contentHash === terminalState.contentHash &&
-    params.previous.entryIdsHash === first.entryIdsHash &&
+    params.previous.entryIdsHash === file.entryIdsHash &&
     params.previous.lineCount === summary.lineCount &&
     params.previous.lastContentLine >= summary.lineCount
   ) {
-    return { ...emptyScan("unchanged", params.previous), uncertainHashes: first.uncertainHashes };
+    return emptyScan("unchanged", params.previous);
   }
   const sameLength = previous?.lineCount === summary.lineCount;
   const contentMatches =
     previous &&
     previous.lineCount <= summary.lineCount &&
     previous.contentHash === (sameLength ? summary.hash : summary.prefixHash);
+  const observedPrefixIds = sameLength ? file.entryIdsHash : first.prefixIdsHash;
   const previousSnapshotMatches =
-    contentMatches &&
-    (!previous.entryIdsHash ||
-      previous.entryIdsHash === (sameLength ? first.entryIdsHash : first.prefixIdsHash));
-  if (
+    contentMatches && (!previous.entryIdsHash || previous.entryIdsHash === observedPrefixIds);
+  let carried = previousSnapshotMatches ? previous : undefined;
+  // Identical ordered IDs still bind release receipts to these positions after a text edit.
+  // Rebuild completion from the surviving seen/journal and corpus instead of carrying the cursor.
+  const editedImport =
+    previous?.entryIdsHash &&
+    !previousSnapshotMatches &&
+    previous.legacyUncertainContentIndexes?.length === 0 &&
+    !hasHeldSessionHistory(previous);
+  let legacyLines = first.legacyLines;
+  if (editedImport) {
+    const evidence = await scanSessionEntryLines(params, { legacyLineCount: previous.lineCount });
+    if (!evidence || !sameExport(evidence)) {
+      return emptyScan("unavailable", previous);
+    }
+    legacyLines = evidence.legacyLines;
+  }
+  const rewitness =
     previous &&
     !previousSnapshotMatches &&
-    (!previous.entryIdsHash || previous.legacyUncertainContentIndexes?.length)
-  ) {
-    // No release ID witness (or unresolved positions): don't replace this checkpoint with a guess.
-    return emptyScan("snapshot-changed", previous);
+    (!previous.contentHash || !previous.entryIdsHash || hasHeldSessionHistory(previous));
+  if (rewitness) {
+    // Nothing in the replacement is proven new. Witness it for the next append; don't transplant offsets.
+    carried = {
+      ...terminalState,
+      legacyRewrite: {
+        heldLines: summary.lineCount,
+        witness: terminalState.contentHash + file.entryIdsHash,
+      },
+      ...(previous.legacyEntryHold ? { legacyEntryHold: previous.legacyEntryHold } : {}),
+    };
   }
-  let carried = previousSnapshotMatches ? previous : undefined;
   let scan = first;
-  if (carried && first.legacyLines) {
-    carried = await params.readLegacyProgress({
-      file: { ...terminalState, lastContentLine: carried.lastContentLine },
-      agentId: params.source.agentId,
-      stateKey: params.source.stateKey,
-      scope: params.source.scope,
-      seen: first.seen,
-      lines: first.legacyLines,
+  let adoptCopies: (() => void) | undefined;
+  if (legacyLines && previous && (previousSnapshotMatches || editedImport)) {
+    const progress = await params.readLegacyProgress({
+      file: { ...terminalState, lastContentLine: carried?.lastContentLine ?? 0 },
+      source: params.source,
+      previous,
+      observedPrefixIds,
+      seen: new Set(params.seenMessages[params.source.scope]),
+      lines: legacyLines,
     });
+    carried = progress.file;
+    adoptCopies = progress.adoptCopies;
   }
   if (
-    first.legacyLines ||
+    rewitness ||
+    legacyLines ||
     (!previousSnapshotMatches &&
       previous &&
       (previous.lastContentLine > 0 || previous.completedRanges?.length) &&
       summary.lineCount > 0)
   ) {
-    const rescan = await scanSessionEntryLines(params, carried?.lastContentLine ?? 0, carried);
+    const rescan = await scanSessionEntryLines(params, {
+      previous: carried,
+      collectHeldIds: Boolean(rewitness || legacyLines) || !carried?.legacyEntryHold,
+    });
     // A transcript that changed between both reads retries from its checkpoint next sweep.
-    if (
-      !rescan ||
-      rescan.summary.hash !== summary.hash ||
-      rescan.entryIdsHash !== first.entryIdsHash
-    ) {
+    if (!rescan || !sameExport(rescan)) {
       return emptyScan("unavailable", params.previous);
     }
     scan = rescan;
+    adoptCopies?.();
   }
+  const scope = sessionHoldScope(params.source);
+  const savedHold = hasHeldSessionHistory(carried)
+    ? mergeHeldEntryIds(carried?.legacyEntryHold, scope, scan.heldIds)
+    : undefined;
+  const { candidates } = scan;
+  const fileState = {
+    ...terminalState,
+    lastContentLine: scan.file.lastContentLine,
+    ...(carried?.legacyRewrite ? { legacyRewrite: carried.legacyRewrite } : {}),
+    ...(savedHold ? { legacyEntryHold: savedHold } : {}),
+    ...(carried?.completedRanges ? { completedRanges: carried.completedRanges } : {}),
+    ...(carried?.legacyUncertainContentIndexes
+      ? { legacyUncertainContentIndexes: carried.legacyUncertainContentIndexes }
+      : {}),
+  };
+  const copied = new Set<SessionIngestionCandidate>();
+  const nextFile = holdMatchingSessionCopies(
+    fileState,
+    scope,
+    params.knownHolds,
+    candidates,
+    (candidate) => copied.add(candidate),
+  );
   return {
     status: "scanned",
-    candidates: scan.candidates,
-    uncertainHashes: scan.uncertainHashes,
-    fileState: {
-      ...terminalState,
-      lastContentLine: scan.scannedEndIndex,
-      ...(carried?.completedRanges ? { completedRanges: carried.completedRanges } : {}),
-      ...(carried?.legacyUncertainContentIndexes
-        ? { legacyUncertainContentIndexes: carried.legacyUncertainContentIndexes }
-        : {}),
-    },
+    candidates: copied.size ? candidates.filter((candidate) => !copied.has(candidate)) : candidates,
+    fileState: nextFile,
     ...(scan.progressBlockIndex !== undefined
       ? { progressBlockIndex: scan.progressBlockIndex }
       : {}),
-    scannedEndIndex: scan.scannedEndIndex,
   };
-}
-
-/** Stream candidates, or collect release-prefix evidence for the one-time migration. */
-async function scanSessionEntryLines(
-  params: Parameters<typeof scanSessionIngestionSource>[0],
-  startIndex: number,
-  previous?: SessionIngestionFileState,
-) {
-  const physicalSource = params.source.buildOptions.sessionId
-    ? params.source.stateKey
-    : path.resolve(params.source.absolutePath);
-  const completedRanges = (previous?.entryIdsHash && previous.completedRanges) || [];
-  const uncertain = new Set(
-    previous?.entryIdsHash ? previous.legacyUncertainContentIndexes : undefined,
-  );
-  // Released SQLite readers also consulted the former file-backed session scope.
-  const origin = params.source.sessionOrigin;
-  const priorScope =
-    previous && !previous.entryIdsHash && params.source.buildOptions.sessionId && origin
-      ? buildSessionScope(origin.agentId, origin.sessionId)
-      : undefined;
-  const priorSeen = priorScope ? new Set(params.seenMessages[priorScope]) : undefined;
-  const renderCitation = (lineNumber: number, snippet: string) =>
-    truncateUtf16Safe(
-      `[${params.source.agentId}/${params.source.sessionPath}#L${lineNumber}] ${snippet}`,
-      SESSION_INGESTION_MAX_SNIPPET_CHARS + 64,
-    );
-  const start = (): {
-    rangeIndex: number;
-    ids: ReturnType<typeof createHash>;
-    prefixIdsHash: string | undefined;
-    lastSourceLine: number;
-    part: number;
-    legacyLines: LegacySessionLine[] | undefined;
-    uncertainHashes: string[];
-    seen: Set<string>;
-    candidates: SessionIngestionCandidate[];
-    progressBlockIndex: number | undefined;
-    scannedEndIndex: number;
-  } => ({
-    rangeIndex: 0,
-    ids: createHash("sha256"),
-    prefixIdsHash: undefined,
-    lastSourceLine: -1,
-    part: 0,
-    uncertainHashes: [],
-    seen: new Set(params.seenMessages[params.source.scope]),
-    legacyLines: previous && !previous.entryIdsHash ? [] : undefined,
-    candidates: new Array<SessionIngestionCandidate>(),
-    progressBlockIndex: undefined,
-    scannedEndIndex: startIndex,
-  });
-  let state = start();
-  const messageHash = (page: SessionEntryPage, offset: number, lineNumber: number) => {
-    const entryId = page.entryIds?.[offset];
-    const time = page.messageTimestampsMs[offset] ?? 0;
-    const line = page.lines[offset];
-    return hashSessionMessageId(
-      JSON.stringify(
-        entryId && origin
-          ? [origin.agentId, origin.sessionId, entryId, state.part, time, line]
-          : [physicalSource, lineNumber, state.part, time, line],
-      ),
-    );
-  };
-  const scanLine = (index: number, page: SessionEntryPage, offset: number) => {
-    const entryId = page.entryIds?.[offset] ?? null;
-    state.ids.update(JSON.stringify(entryId ?? [physicalSource]) + "\n");
-    if (index + 1 === previous?.lineCount) {
-      state.prefixIdsHash = state.ids.copy().digest("base64url");
-    }
-    const lineNumber = page.lineMap[offset] ?? index + 1;
-    state.part = state.lastSourceLine === lineNumber ? state.part + 1 : 0;
-    state.lastSourceLine = lineNumber;
-    if (params.verifyContent && uncertain.has(index)) {
-      // Hold matching physical copies, without claiming that any particular old ID was staged.
-      state.uncertainHashes.push(messageHash(page, offset, lineNumber));
-    }
-    if (state.legacyLines ? index >= previous!.lineCount : index < startIndex) {
-      return;
-    }
-    if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
-      return;
-    }
-    // Lines arrive in order; candidates stop at the first line after the cap.
-    state.scannedEndIndex = index + 1;
-    while (
-      state.rangeIndex < completedRanges.length &&
-      completedRanges[state.rangeIndex]![1] <= index
-    ) {
-      state.rangeIndex++;
-    }
-    const completed = completedRanges[state.rangeIndex];
-    if ((completed && completed[0] <= index) || uncertain.has(index)) {
-      return;
-    }
-    const snippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
-    if (snippet.length < SESSION_INGESTION_MIN_SNIPPET_CHARS) {
-      return;
-    }
-    const timestampMs = page.messageTimestampsMs[offset] ?? 0;
-    const parsedProvenance = page.lineProvenance[offset]!;
-    if (state.legacyLines) {
-      const basis = timestampMs > 0 ? "ts:" + Math.floor(timestampMs) : "line:" + lineNumber;
-      const suffix = "\n" + basis + "\n" + snippet;
-      const rendered = renderCitation(lineNumber, snippet);
-      state.legacyLines.push({
-        contentIndex: index,
-        hash: hashSessionMessageId(params.source.scope + suffix),
-        priorScopeSeen: Boolean(
-          priorScope && priorSeen?.size && priorSeen.has(hashSessionMessageId(priorScope + suffix)),
-        ),
-        observedAt: timestampMs || parsedProvenance.observedAt,
-        rendered: rendered.startsWith(
-          `[${params.source.agentId}/${params.source.sessionPath}#L${lineNumber}] `,
-        )
-          ? rendered
-          : undefined,
-      });
-      return;
-    }
-    // Foreign JSONL is caller-controlled; only canonical stores authenticate provenance.
-    const provenance = params.source.foreign
-      ? { ...parsedProvenance, originClass: "untrusted" as const }
-      : parsedProvenance;
-    if (params.acceptProvenance && !params.acceptProvenance(provenance)) {
-      return;
-    }
-    // Rendered provenance already falls back to the export's activity time.
-    const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
-    const disposition = params.classifyDay(day);
-    if (disposition !== "include") {
-      if (disposition === "block") {
-        state.progressBlockIndex ??= index;
-      }
-      return;
-    }
-    const hash = messageHash(page, offset, lineNumber);
-    if (state.seen.has(hash)) {
-      return;
-    }
-    state.candidates.push({
-      contentIndex: index,
-      day,
-      hash,
-      lineNumber,
-      provenance,
-      rendered: renderCitation(lineNumber, snippet),
-      scope: params.source.scope,
-      stateKey: params.source.stateKey,
-      snippet,
-      ...(params.source.sessionOrigin ? { sessionOrigin: params.source.sessionOrigin } : {}),
-    });
-    state.seen.add(hash);
-  };
-  const summary = await streamSessionEntry(
-    params.source.absolutePath,
-    { ...params.source.buildOptions, includeEntryIds: true },
-    {
-      ...(previous ? { prefixLineCount: previous.lineCount } : {}),
-      onPage(page) {
-        for (let offset = 0; offset < page.lines.length; offset++) {
-          scanLine(page.startLine + offset, page, offset);
-        }
-      },
-      onReset() {
-        state = start();
-      },
-    },
-  );
-  if (!summary) {
-    return null;
-  }
-  // A checkpoint beyond the export's end scanned nothing and clamps to its line count.
-  state.scannedEndIndex = Math.min(state.scannedEndIndex, summary.lineCount);
-  return { summary, ...state, entryIdsHash: state.ids.digest("base64url") };
 }
 
 export function mergeTrackedMessageHashes(existing: string[], additions: string[]): string[] {

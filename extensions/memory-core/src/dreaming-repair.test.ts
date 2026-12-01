@@ -6,6 +6,7 @@ import { auditDreamingArtifacts, repairDreamingArtifacts } from "./dreaming-repa
 import {
   DREAMING_DAILY_INGESTION_NAMESPACE,
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+  DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE,
   DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
   memoryCoreWorkspaceStateKey,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
@@ -28,6 +29,7 @@ const { createTempWorkspace } = createMemoryCoreTestHarness();
 
 const sessionNamespaces = [
   DREAMING_SESSION_INGESTION_FILES_NAMESPACE,
+  DREAMING_SESSION_INGESTION_HOLDS_NAMESPACE,
   DREAMING_SESSION_INGESTION_SEEN_NAMESPACE,
 ];
 const seedNamespace = (workspaceDir: string, namespace: string) =>

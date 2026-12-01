@@ -26,6 +26,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { backfillPreviewNote, backfillProgressHeading } from "./backfill-result.ts";
 import { ImportFileLabel } from "./import-file-label.tsx";
 import "../../styles/memory-import.css";
 import type { MemoryImportViewProps } from "./view-types.ts";
@@ -574,10 +575,7 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                         days: String(result().days),
                       })}
                     </strong>
-                    <Show
-                      when={result().perDay.length > 0}
-                      fallback={<span>{t("memoryImport.backfill.noCandidates")}</span>}
-                    >
+                    <Show when={result().perDay.length > 0}>
                       <ul>
                         <For each={result().perDay} keyed={(day) => day.day}>
                           {(day) => (
@@ -600,6 +598,9 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                         </For>
                       </ul>
                     </Show>
+                    <Show when={backfillPreviewNote(result())}>
+                      {(note) => <span>{note()}</span>}
+                    </Show>
                     <Show when={result().truncated}>
                       <InlineAlert tone="warning">
                         {t("memoryImport.backfill.previewTruncated")}
@@ -616,20 +617,16 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                 class="settings-row settings-row--stacked memory-import__backfill-progress"
                 role="status"
               >
-                <strong>
-                  {progress().complete
-                    ? t("memoryImport.backfill.complete", { count: String(progress().staged) })
-                    : t("memoryImport.backfill.progress", {
-                        days: String(progress().days),
-                        staged: String(progress().staged),
-                      })}
-                </strong>
+                <strong>{backfillProgressHeading(progress())}</strong>
                 <span>
                   {t("memoryImport.backfill.processedCandidates", {
                     count: String(progress().candidates),
                   })}{" "}
                   · {countLabel("backfill.processedDayCount", progress().days)}
                 </span>
+                <Show when={progress().status === "complete-with-holds"}>
+                  <span>{t("memoryImport.backfill.heldHistory")}</span>
+                </Show>
               </div>
             )}
           </Show>

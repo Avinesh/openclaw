@@ -32,11 +32,18 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
+import { holdMatchingSessionCopies, indexHeldEntryIds } from "./session-ingestion-holds.js";
 import { createLegacyProgressReader } from "./session-ingestion-legacy.js";
+import type {
+  SessionIngestionCandidate,
+  SessionIngestionSource,
+  SessionEntryOrigin,
+} from "./session-ingestion-lines.js";
 import {
   SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP,
   SESSION_INGESTION_SCORE,
   appendSessionCorpusLines,
+  compareSessionIngestionSources,
   foreignSessionIngestionSource,
   mergeTrackedMessageHashes,
   resolveAdmissionPolicy,
@@ -44,11 +51,9 @@ import {
   scanSessionIngestionSource,
   sessionExclusionReasons,
   sessionIngestionSourceFromCorpus,
+  sessionHoldScope,
   trimTrackedSessionScopes,
-  type SessionIngestionCandidate,
-  type SessionIngestionSource,
   type SessionAdmissionPolicy,
-  type SessionEntryOrigin,
 } from "./session-ingestion.js";
 import { buildPromotionMarker, hashMemoryContent } from "./short-term-promotion-memory-write.js";
 import {
@@ -79,7 +84,7 @@ type SessionBackfillScan = {
   // Priority follows timestamps; the durable consumption cursor follows transcript order.
   byTime: Map<string, SessionIngestionCandidate>;
   byLine: Map<string, number>;
-  uncertainHashes: string[];
+  holdScope: string;
 };
 
 type SessionBackfillDrain = { scans?: Map<string, SessionBackfillScan> };
@@ -131,10 +136,8 @@ async function listSessionBackfillSources(params: {
       canonicalPaths.add(source.absolutePath);
     }
   }
-  return sources.toSorted((a, b) =>
-    a.sessionPath === b.sessionPath
-      ? a.absolutePath.localeCompare(b.absolutePath)
-      : a.sessionPath.localeCompare(b.sessionPath),
+  return sources.toSorted(
+    (a, b) => compareSessionIngestionSources(a, b) || a.absolutePath.localeCompare(b.absolutePath),
   );
 }
 
@@ -166,12 +169,25 @@ async function collectSessionBackfillCandidates(params: {
 }) {
   const candidates = new Map<string, SessionIngestionCandidate>();
   const scans = new Map<string, SessionBackfillScan>();
-  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir);
-  const held = new Set<string>();
+  const rewind: Parameters<typeof recordSessionBackfillRewindBatch>[0]["candidates"] = [];
+  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir, {
+    sources: params.sources,
+    files: params.files,
+    seenMessages: params.seenMessages,
+    rewind,
+  });
+  const heldFiles = { ...params.files };
   const legacyProgress: NonNullable<SessionBackfillResult["legacyProgress"]> = [];
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
 
-  for (const source of params.sources) {
+  // Resolve released SQLite receipts before scanning the retained copies they can identify.
+  const isReleasedStore = (source: SessionIngestionSource) => {
+    const file = params.files[source.stateKey];
+    return Boolean(source.buildOptions.sessionId && file && !file.entryIdsHash);
+  };
+  for (const source of params.sources.toSorted(
+    (a, b) => Number(isReleasedStore(b)) - Number(isReleasedStore(a)),
+  )) {
     const sourceKey = JSON.stringify([source.stateKey, source.absolutePath]);
     const revision = JSON.stringify([source.contentRevision, source.buildOptions, source.scope]);
     const checkpoint = params.files[source.stateKey];
@@ -185,6 +201,8 @@ async function collectSessionBackfillCandidates(params: {
       pending.fileState.lastContentLine !== checkpoint.lastContentLine ||
       JSON.stringify(pending.fileState.completedRanges) !==
         JSON.stringify(checkpoint.completedRanges) ||
+      pending.fileState.legacyEntryHold?.hashes !== checkpoint.legacyEntryHold?.hashes ||
+      pending.fileState.legacyRewrite?.witness !== checkpoint.legacyRewrite?.witness ||
       JSON.stringify(pending.fileState.legacyUncertainContentIndexes) !==
         JSON.stringify(checkpoint.legacyUncertainContentIndexes)
     ) {
@@ -205,16 +223,10 @@ async function collectSessionBackfillCandidates(params: {
         acceptProvenance: (provenance) =>
           provenance.originClass === "owner" || provenance.originClass === "agent",
       });
-      if (scan.status === "snapshot-changed") {
-        legacyProgress.push({ source: source.stateKey, status: "snapshot-changed" });
-      } else if (scan.fileState?.legacyUncertainContentIndexes && scan.status !== "scanned") {
-        legacyProgress.push(
-          legacyPositionReport(source.stateKey, scan.fileState.legacyUncertainContentIndexes),
-        );
-      }
       if (scan.status !== "scanned" || !scan.fileState) {
-        for (const hash of scan.uncertainHashes ?? []) {
-          held.add(hash);
+        const report = legacyProgressReport(source.stateKey, scan.fileState);
+        if (report) {
+          legacyProgress.push(report);
         }
         continue;
       }
@@ -225,9 +237,9 @@ async function collectSessionBackfillCandidates(params: {
         stateKey: source.stateKey,
         revision,
         fileState: scan.fileState,
-        endIndex: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+        endIndex: Math.min(scan.fileState.lastContentLine, scan.progressBlockIndex ?? Infinity),
         byLine,
-        uncertainHashes: scan.uncertainHashes ?? [],
+        holdScope: sessionHoldScope(source),
         byTime: new Map(
           scan.candidates
             .toSorted(compareSessionBackfillCandidates)
@@ -235,36 +247,24 @@ async function collectSessionBackfillCandidates(params: {
         ),
       };
     }
-    for (const hash of pending.uncertainHashes) {
-      held.add(hash);
-    }
+    heldFiles[source.stateKey] = pending.fileState;
     scans.set(sourceKey, pending);
   }
+  const held = indexHeldEntryIds(heldFiles);
   for (const pending of scans.values()) {
-    if (held.size) {
-      const copies: number[] = [];
-      for (const [hash, index] of pending.byLine) {
-        if (held.has(hash)) {
-          copies.push(index);
-          pending.uncertainHashes.push(hash);
-          pending.byLine.delete(hash);
-          pending.byTime.delete(hash);
-        }
-      }
-      if (copies.length) {
-        pending.fileState = {
-          ...pending.fileState,
-          legacyUncertainContentIndexes: [
-            ...(pending.fileState.legacyUncertainContentIndexes ?? []),
-            ...copies,
-          ].toSorted((a, b) => a - b),
-        };
-      }
-    }
-    if (pending.fileState.legacyUncertainContentIndexes) {
-      legacyProgress.push(
-        legacyPositionReport(pending.stateKey, pending.fileState.legacyUncertainContentIndexes),
-      );
+    pending.fileState = holdMatchingSessionCopies(
+      pending.fileState,
+      pending.holdScope,
+      held.get(pending.holdScope),
+      pending.byTime.values(),
+      ({ hash }) => {
+        pending.byLine.delete(hash);
+        pending.byTime.delete(hash);
+      },
+    );
+    const report = legacyProgressReport(pending.stateKey, pending.fileState);
+    if (report) {
+      legacyProgress.push(report);
     }
     let count = 0;
     for (const candidate of pending.byTime.values()) {
@@ -288,10 +288,21 @@ async function collectSessionBackfillCandidates(params: {
   if (params.drain) {
     params.drain.scans = scans;
   }
-  return { byDay, scans, legacyProgress };
+  return { byDay, scans, legacyProgress, rewind };
 }
 
-function legacyPositionReport(source: string, uncertainContentIndexes: number[]) {
+function legacyProgressReport(source: string, file?: SessionIngestionFileState) {
+  if (file?.legacyRewrite) {
+    return {
+      source,
+      status: "snapshot-changed" as const,
+      heldPrefixLines: file.legacyRewrite.heldLines,
+    };
+  }
+  const uncertainContentIndexes = file?.legacyUncertainContentIndexes;
+  if (!uncertainContentIndexes) {
+    return undefined;
+  }
   return {
     source,
     status: "positions-only" as const,
@@ -526,11 +537,13 @@ async function executeSessionBackfillBatchCore(
     archiveFiles: params.archiveFiles ?? [],
     admissionPolicy: resolveAdmissionPolicy(params.pluginConfig),
   });
+  const nextSeenMessages = { ...state.seenMessages };
+  const nextFiles = { ...state.files };
   const collected = await collectSessionBackfillCandidates({
     workspaceDir,
     sources,
-    files: state.files,
-    seenMessages: state.seenMessages,
+    files: nextFiles,
+    seenMessages: nextSeenMessages,
     drain,
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
@@ -546,7 +559,6 @@ async function executeSessionBackfillBatchCore(
     day.candidates.map((candidate) => candidate.hash),
   );
   const consumed: SessionIngestionCandidate[] = [];
-  const nextFiles = { ...state.files };
   let hasMore = false;
   for (const scan of collected.scans.values()) {
     const stagedLines: number[] = [];
@@ -593,12 +605,18 @@ async function executeSessionBackfillBatchCore(
     // Reserve every physical position for rollback before appending the shared line.
     await recordSessionBackfillRewindBatch({
       workspaceDir,
-      candidates: consumed.map(({ contentIndex, hash, scope, stateKey }) => ({
-        contentIndex,
-        hash,
-        scope,
-        stateKey,
-      })),
+      candidates: [
+        ...collected.rewind,
+        ...consumed.map(({ contentIndex, hash, scope, stateKey }) => ({
+          contentIndex,
+          hash,
+          scope,
+          stateKey,
+          ...(nextFiles[stateKey]?.legacyRewrite
+            ? { rewriteWitness: nextFiles[stateKey].legacyRewrite.witness }
+            : {}),
+        })),
+      ],
     });
     if (selectedDays.length > 0) {
       stagedEntries = await applySessionBackfillDays({
@@ -608,7 +626,6 @@ async function executeSessionBackfillBatchCore(
         ...(params.timezone !== undefined ? { timezone: params.timezone } : {}),
       });
     }
-    const nextSeenMessages = { ...state.seenMessages };
     const hashesByScope = new Map<string, string[]>();
     for (const { scope, hash } of consumed) {
       const hashes = hashesByScope.get(scope) ?? [];

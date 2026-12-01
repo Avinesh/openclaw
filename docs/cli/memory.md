@@ -612,19 +612,34 @@ or time. A copy first seen in a later apply can still produce a duplicate.
 On upgrade, backfill carries forward the old cursor only if the released export
 checksum matches the whole snapshot or its original prefix. Beyond that cursor,
 a matching source citation in the daily corpus and a released receipt preserve
-staged positions, even after their hashes leave the recent-message cache. A
-rollback reservation alone does not prove a corpus append.
+staged positions, even after their hashes leave the recent-message cache. If a
+later edit preserves the ordered entry IDs, backfill checks those receipts and
+citations again: unchanged entries stay complete and a corrected turn can be
+staged. A rollback reservation alone does not prove a corpus append.
 
 Release checkpoints did not record entry IDs. `legacyProgress` reports these checkpoints
 as `positions-only`: a replacement with identical exported text, line numbers,
-timestamps and provenance cannot be distinguished from the original. If an old
+timestamps and provenance may be indistinguishable from the original. When a
+retained archive matches the original exported turns, backfill also checks the
+serialized SQLite size with the archived IDs and parent links. If the receipt,
+citation, and byte count identify one predecessor rather than the current ID,
+backfill keeps the archived entry complete and stages the replacement. A size
+difference alone does not identify a turn. If an old
 hash can name two turns, their zero-based exported content indexes are listed in
 `uncertainContentIndexes`. Backfill holds these positions and their matching
 copies rather than assigning the old receipt to either ID. Other eligible turns
 can still proceed. If the original snapshot
-cannot be verified, `snapshot-changed` means that source is held. Compare the
-transcript and corpus with a pre-upgrade backup before deciding what to recover;
-repeating apply does not resolve missing identity evidence.
+cannot be verified, `snapshot-changed` reports how many lines of the replacement
+were already present when it was observed (`heldPrefixLines`). These lines are
+held, not marked as staged. Apply or live ingestion saves that boundary; preview
+does not change it. After a restart, later appends with stable entry IDs can
+proceed if both the content and ordered IDs still match the witnessed prefix.
+A further rewrite establishes another boundary. Backfill remembers the stable IDs
+of held turns in that session, even when their original transcript is unavailable.
+A matching ID stays held; a distinct ID can proceed. A turn without an ID in a
+rewritten transcript or a retained copy with held history cannot be verified as new.
+If storage for held history fills, ingestion reports an error rather than evicting that history.
+Compare the transcript and corpus with a pre-upgrade backup to recover held history.
 
 Repeating the same date range skips entries marked complete in the source checkpoint, even
 after they leave the recent-message cache. An earlier entry outside the range

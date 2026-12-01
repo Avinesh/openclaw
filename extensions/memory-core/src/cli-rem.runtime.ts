@@ -106,7 +106,9 @@ export function printSessionBackfillResult(
     for (const progress of result.legacyProgress) {
       if (progress.status === "snapshot-changed") {
         lines.push(
-          warn(terminalText`${progress.source}: release snapshot changed; source held for review.`),
+          warn(
+            terminalText`${progress.source}: release snapshot changed; prior history held for review. Verified new appends can proceed.`,
+          ),
         );
       } else if (progress.uncertainContentIndexes) {
         lines.push(

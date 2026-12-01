@@ -25,6 +25,7 @@ export type SessionBackfillResult = {
     source: string;
     status: "positions-only" | "snapshot-changed";
     uncertainContentIndexes?: number[];
+    heldPrefixLines?: number;
   }[];
   batchCount?: number;
   batches?: SessionBackfillBatchProgress[];

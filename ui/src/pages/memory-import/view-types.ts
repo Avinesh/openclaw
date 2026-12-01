@@ -10,6 +10,12 @@ export type SessionBackfillGatewayResult = {
   candidates: number;
   perDay: Array<{ day: string; candidateCount: number; sample: string[] }>;
   staged: number;
+  legacyProgress?: {
+    source: string;
+    heldPrefixLines?: number;
+    status: "positions-only" | "snapshot-changed";
+    uncertainContentIndexes?: number[];
+  }[];
   truncated?: boolean;
   cursor?: { advanced: boolean; exhausted: boolean; hasMore: boolean };
 };
@@ -18,7 +24,7 @@ export type SessionBackfillProgress = {
   days: number;
   candidates: number;
   staged: number;
-  complete: boolean;
+  status: "running" | "complete" | "complete-with-holds";
 };
 
 export type SessionBackfillRollbackResult = {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  hasHeldSessionHistory,
   readSessionIngestionState,
   writeSessionIngestionState,
 } from "./dreaming-ingestion-state.js";
@@ -18,6 +19,7 @@ type SessionBackfillRewindCandidate = {
   hash: string;
   scope: string;
   stateKey: string;
+  rewriteWitness?: string;
 };
 
 type SessionBackfillRewindBatch = {
@@ -35,16 +37,19 @@ export async function recordSessionBackfillRewindBatch(params: {
   workspaceDir: string;
   candidates: SessionBackfillRewindCandidate[];
 }): Promise<void> {
-  if (params.candidates.length === 0) {
-    return;
+  // A restored archive can supply more physical positions than one apply sweep. Every
+  // reservation must fit in plugin state and settle before publishing the shared corpus line.
+  const batchSize = 240;
+  for (let offset = 0; offset < params.candidates.length; offset += batchSize) {
+    const candidates = params.candidates.slice(offset, offset + batchSize);
+    const key = createHash("sha256").update(JSON.stringify(candidates)).digest("hex");
+    await writeMemoryCoreWorkspaceEntry<SessionBackfillRewindBatch>({
+      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+      workspaceDir: params.workspaceDir,
+      key,
+      value: { version: 1, candidates },
+    });
   }
-  const key = createHash("sha256").update(JSON.stringify(params.candidates)).digest("hex");
-  await writeMemoryCoreWorkspaceEntry<SessionBackfillRewindBatch>({
-    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-    workspaceDir: params.workspaceDir,
-    key,
-    value: { version: 1, candidates: params.candidates },
-  });
 }
 
 export async function markSessionBackfillRewindBaseline(params: {
@@ -149,6 +154,10 @@ export async function rewindSessionBackfillIngestionState(params: {
     const hashes = removedHashesByScope.get(candidate.scope) ?? new Set<string>();
     hashes.add(candidate.hash);
     removedHashesByScope.set(candidate.scope, hashes);
+    // A pre-rewrite offset cannot reopen a different turn in the observed replacement.
+    if (candidate.rewriteWitness !== state.files[candidate.stateKey]?.legacyRewrite?.witness) {
+      continue;
+    }
     const positions = positionsByStateKey.get(candidate.stateKey) ?? new Set<number>();
     positions.add(candidate.contentIndex);
     positionsByStateKey.set(candidate.stateKey, positions);
@@ -175,7 +184,7 @@ export async function rewindSessionBackfillIngestionState(params: {
     const { completedRanges = [], ...snapshot } = current;
     const cursor = Math.min(owned[0]!, current.lastContentLine);
     const keep: [number, number][] = [];
-    if (current.legacyUncertainContentIndexes) {
+    if (current.legacyUncertainContentIndexes || current.legacyRewrite) {
       // Imported live positions have no modern seen hash. Subtract only what rollback owns.
       let i = 0;
       for (const [start, end] of [[cursor, current.lastContentLine] as const, ...completedRanges]) {
@@ -245,7 +254,9 @@ export async function resetSessionBackfillIngestionState(params: {
   await writeSessionIngestionState(params.workspaceDir, {
     ...state,
     files: Object.fromEntries(
-      Object.entries(state.files).filter(([key]) => !key.startsWith(`${params.agentId}:`)),
+      Object.entries(state.files).filter(
+        ([key, file]) => !key.startsWith(`${params.agentId}:`) || hasHeldSessionHistory(file),
+      ),
     ),
     seenMessages: Object.fromEntries(
       Object.entries(state.seenMessages).filter(

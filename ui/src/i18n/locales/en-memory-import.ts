@@ -70,6 +70,8 @@ const enMemoryImport = {
         "This preview shows the first bounded batch. Apply continues through the remaining candidates.",
       candidateCount: "Candidates: {count}",
       noCandidates: "No new trusted session candidates were found.",
+      heldHistory: "OpenClaw held back older entries that might already have been imported.",
+      eligibleComplete: "Eligible history processed · {count} staged",
       progress: "Processed {days} days · {staged} staged",
       processedCandidates: "{count} session candidates processed",
       processedDayCountOne: "{count} day processed",
