@@ -255,6 +255,7 @@ export function readGeneratedPluginModelCatalogProviders<
       saved !==
         getPluginModelCatalogBinding({
           method,
+          readRequestKey: params.readRequestKey,
           provider,
           pluginId,
           metadata: pluginMetadataSnapshot,

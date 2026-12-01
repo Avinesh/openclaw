@@ -315,6 +315,24 @@ describe("SQLite-backed plugin model catalogs", () => {
     expect(catalog.providers?.nvidia).not.toHaveProperty("api");
   });
 
+  it("replaces a legacy provider API-key marker while retaining an unrecovered header", () => {
+    const marker = (value: string) => value === "CLAWROUTER_API_KEY";
+    const entry = { apiKey: "CLAWROUTER_API_KEY", models: [] };
+    const next = catalogContents("clawrouter");
+    expect(
+      mergePluginModelCatalogListings(
+        generatedCatalog({ clawrouter: entry }),
+        next,
+        new Set(),
+        marker,
+      ),
+    ).toBe(next);
+    const withHeader = generatedCatalog({
+      clawrouter: { ...entry, headers: { Authorization: "Bearer CLAWROUTER_API_KEY" } },
+    });
+    expect(mergePluginModelCatalogListings(withHeader, next, new Set(), marker)).toBe(withHeader);
+  });
+
   it("replaces a legacy catalog only after its last header credential is recoverable", () => {
     const previous = generatedCatalog({
       ollama: { headers: { Authorization: "Bearer fixture-only" }, models: [] },

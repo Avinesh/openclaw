@@ -12,6 +12,7 @@ import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import { loadPersistedPluginModelCatalogsReadOnly } from "../plugin-model-catalog.js";
@@ -463,6 +464,41 @@ describe("ModelRegistry", () => {
     await expect(sessionA.getApiKeyForProvider("session-a")).resolves.toBe(
       "session-a:test-token-placeholder",
     );
+  });
+
+  it("restores the matching SDK credential from memory, a custom backend, or a runtime key", async () => {
+    const path = await writeCatalogs({ zai });
+    const data = bindingAuth("zai").credentials;
+    const runtime = AuthStorage.inMemory();
+    runtime.setRuntimeApiKey("zai", "fixture-key");
+    const backendStorage = AuthStorage.fromStorage({
+      withLock: (read) =>
+        read(JSON.stringify({ zai: { type: "api_key", key: "SDK_CATALOG_TEST_KEY" } })).result,
+    });
+    await withEnvAsync({ SDK_CATALOG_TEST_KEY: "fixture-key" }, async () => {
+      for (const storage of [AuthStorage.inMemory(data), backendStorage, runtime]) {
+        const registry = await ModelRegistry.createAsync(storage, path, {
+          pluginMetadataSnapshot: pluginOwnerSnapshot("zai"),
+        });
+        expect(registry.find("zai", "glm-5.1")).toBeDefined();
+      }
+    });
+  });
+
+  it("refreshes saved inventory against a SQLite storage's selected runtime key", async () => {
+    const path = await writeCatalogs({ zai });
+    const storage = await AuthStorage.forAgentAsync(dirname(path));
+    await storage.setAsync("zai", { type: "api_key", key: "fixture-key" });
+    const registry = await ModelRegistry.createAsync(storage, path, {
+      pluginMetadataSnapshot: pluginOwnerSnapshot("zai"),
+    });
+    expect(registry.find("zai", "glm-5.1")).toBeDefined();
+    storage.setRuntimeApiKey("zai", "different-fixture-key");
+    await registry.refreshAsync();
+    expect(registry.find("zai", "glm-5.1")).toBeUndefined();
+    storage.removeRuntimeApiKey("zai");
+    await registry.refreshAsync();
+    expect(registry.find("zai", "glm-5.1")).toBeDefined();
   });
 
   it("refreshes an acknowledged plugin catalog write without reading SQLite on the host", async () => {

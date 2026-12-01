@@ -57,7 +57,7 @@ export function pluginOwnerSnapshot(
   pluginId = provider,
   manifest: Pick<
     PluginManifestRecord,
-    "activation" | "providerEndpoints" | "modelCatalog" | "setup"
+    "activation" | "providerEndpoints" | "modelCatalog" | "setup" | "nonSecretAuthMarkers"
   > = {},
 ) {
   return createPluginMetadataSnapshotFixture({

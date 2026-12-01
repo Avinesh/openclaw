@@ -343,7 +343,10 @@ export async function planOpenClawModelsJson(params: {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredProviderPluginIds = new Map<string, string>();
-  const listings = new Map<string, string | undefined>();
+  const listings = new Map<
+    string,
+    { pluginId: string; fingerprint?: string; models: ProviderConfig["models"] }
+  >();
   const pluginProviders = new Map<
     string,
     Record<string, ProviderConfig | Pick<ProviderConfig, "models">>
@@ -357,12 +360,15 @@ export async function planOpenClawModelsJson(params: {
       pluginCatalog[provider] = { models: [] };
       pluginProviders.set(pluginId, pluginCatalog);
     },
-    onAcceptedListing: (provider, pluginId, authStore, observation) => {
-      listings.set(
-        provider,
-        observation &&
+    onAcceptedListing: (provider, pluginId, authStore, { models, listedApiKey, observation }) => {
+      listings.set(normalizeProviderId(provider), {
+        pluginId,
+        models,
+        fingerprint:
+          observation &&
           getPluginModelCatalogBinding({
             observation,
+            listedApiKey,
             provider,
             pluginId,
             authStore,
@@ -371,7 +377,7 @@ export async function planOpenClawModelsJson(params: {
             env: context.discoveryAuthEnv ?? env,
             metadata: context.pluginMetadataSnapshot,
           }),
-      );
+      });
     },
   });
 
@@ -480,21 +486,27 @@ export async function planOpenClawModelsJson(params: {
     > = {};
     const listingFingerprints: Record<string, string> = {};
     for (const [id, provider] of Object.entries(discovered)) {
+      const observed = listings.get(normalizeProviderId(id));
+      const listing = observed?.pluginId === pluginId ? observed : undefined;
       const inventory =
         "baseUrl" in provider &&
-        projectPluginModelCatalogProvider(
+        projectPluginModelCatalogProvider({
           provider,
-          manifest?.origin === "bundled"
-            ? manifest.modelCatalog?.providers?.[id]?.baseUrl
-            : undefined,
-          findNormalizedProviderValue(context.discoveryAuthConfig.models?.providers, id),
-        );
+          id,
+          manifest,
+          authoredConfig: context.cfg,
+          configured: findNormalizedProviderValue(
+            context.discoveryAuthConfig.models?.providers,
+            id,
+          ),
+          listedModels: listing?.models,
+          mergedModels: normalizedProviders[id]?.models ?? provider.models,
+        });
       // A secret-bearing endpoint can still serve this live acquisition, never a disk seed.
       if (inventory) {
         savedProviders[id] = inventory;
-        const fingerprint = listings.get(normalizeProviderId(id));
-        if (fingerprint) {
-          listingFingerprints[id] = fingerprint;
+        if (listing?.fingerprint) {
+          listingFingerprints[id] = listing.fingerprint;
         }
       } else {
         savedProviders[id] = { models: [] };

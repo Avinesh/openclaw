@@ -6,6 +6,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
+import * as policyArtifacts from "../plugins/provider-public-artifacts.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   createOpenClawTestState,
@@ -22,6 +23,7 @@ import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
 } from "./models-config.providers.implicit.js";
+import { projectPluginModelCatalogProvider } from "./plugin-model-catalog-inventory.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
 
@@ -256,6 +258,155 @@ it("keeps discovery output under an unowned hook alias out of the root catalog",
     "fixture",
     "fixture-alias",
   ]);
+});
+
+it("saves ClawRouter's native routes and account tiers alongside an uncacheable model", async () => {
+  const baseUrl = "https://router.example/v1";
+  const nativeUrl = baseUrl + "/native/vertex";
+  const privateUrl = nativeUrl + "/private/fixture-secret";
+  const route = {
+    api: "openai-responses" as const,
+    baseUrl,
+    serviceTiers: ["priority", "default"],
+    permittedServiceTiers: ["default"],
+  };
+  const bedrockUrl = baseUrl + "/proxy/aws-bedrock/nova_stream";
+  const routed = (
+    id: string,
+    api: NonNullable<ModelProviderConfig["api"]>,
+    endpoint: string,
+    facts: Record<string, unknown>,
+  ) =>
+    modelDefinition(id, {
+      api,
+      baseUrl: endpoint,
+      params: { clawrouterRoute: { api, baseUrl: endpoint, ...facts }, other: "fixture-secret" },
+    });
+  const provider = providerEntry(baseUrl, {
+    api: "openai-responses",
+    models: [
+      routed("openai/chat", route.api, baseUrl, { ...route, extra: "fixture-secret" }),
+      ...[
+        "vertex/opaque-catalog-id",
+        "vertex/pinned-api",
+        "vertex/pinned-url",
+        "vertex/pinned-headers",
+      ].map((id) =>
+        routed(id, "anthropic-messages", nativeUrl, {
+          catalogProviderId: "vertex",
+          upstreamModel: "chat",
+        }),
+      ),
+      ...["gemini-4", "gemini-4-argon"].map((upstreamModel) =>
+        routed(
+          "google/" + upstreamModel,
+          "google-generative-ai",
+          baseUrl + "/native/google-gemini/v1beta",
+          { catalogProviderId: "google-gemini", upstreamModel },
+        ),
+      ),
+      routed("aws-bedrock/amazon.nova-lite-v1:0", "bedrock-converse-stream", bedrockUrl, {
+        catalogProviderId: "aws-bedrock",
+        manifestEndpoint: "nova_stream",
+        upstreamModel: "amazon.nova-lite-v1:0",
+      }),
+      // The owner still describes the route's metadata. This opaque endpoint cannot go to disk.
+      routed("private", "anthropic-messages", privateUrl, { catalogProviderId: "vertex" }),
+    ],
+  });
+  discoverProviders.mockResolvedValue([
+    {
+      id: "clawrouter",
+      pluginId: "clawrouter",
+      label: "ClawRouter",
+      auth: [],
+      catalog: { order: "simple", run: async () => ({ provider }) },
+    } satisfies ProviderPlugin,
+  ]);
+  const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "clawrouter",
+        providers: ["clawrouter"],
+        rootDir: path.resolve("extensions/clawrouter"),
+      },
+    ],
+  });
+  const configuredProvider = providerEntry("https://router.example", {
+    api: "openai-responses",
+    models: [
+      modelDefinition("openai/chat", {
+        // The row inherits its API and carries request params authored for this installation.
+        baseUrl,
+        params: {
+          clawrouterRoute: {
+            ...route,
+            upstreamModel: "fixture-secret",
+            permittedServiceTiers: ["priority"],
+          },
+        },
+      }),
+      modelDefinition("vertex/opaque-catalog-id", { name: "My Vertex model" }),
+      modelDefinition("vertex/pinned-api", { api: "openai-responses" }),
+      modelDefinition("vertex/pinned-url", { baseUrl: "https://authored.example/v1" }),
+      modelDefinition("vertex/pinned-headers", { headers: { "X-Authored": "fixture-secret" } }),
+    ],
+  });
+  await ensureModels(configForProviders({ clawrouter: configuredProvider }), agentDir, {
+    env: state.env,
+    pluginMetadataSnapshot,
+    providerDiscoveryProviderIds: ["clawrouter"],
+  });
+  const contents = loadPersistedPluginModelCatalogsReadOnly(agentDir)[0]?.contents;
+  assert(contents);
+  expect(contents).not.toContain("fixture-secret");
+  const saved: ModelProviderConfig = JSON.parse(contents).providers.clawrouter;
+  expect(saved.models).toMatchObject([
+    { id: "openai/chat", params: { clawrouterRoute: route } },
+    {
+      id: "vertex/opaque-catalog-id",
+      name: "My Vertex model",
+      params: {
+        clawrouterRoute: { api: "anthropic-messages", baseUrl: nativeUrl, upstreamModel: "chat" },
+      },
+    },
+    { id: "vertex/pinned-api", api: "openai-responses" },
+    { id: "vertex/pinned-url" },
+    { id: "vertex/pinned-headers" },
+    { id: "google/gemini-4-argon", params: { clawrouterRoute: { upstreamModel: "gemini-4" } } },
+    { id: "aws-bedrock/amazon.nova-lite-v1:0", baseUrl: bedrockUrl },
+  ]);
+  const vertex = saved.models.find((model) => model.id === "vertex/opaque-catalog-id");
+  expect([vertex?.api, vertex?.baseUrl]).toEqual([undefined, undefined]);
+  expect(
+    saved.models
+      .filter((model) => model.id.startsWith("vertex/pinned-"))
+      .map((model) => model.params),
+  ).toEqual([undefined, undefined, undefined]);
+});
+
+it("keeps ordinary inventory when an optional route policy fails to load", () => {
+  const model = modelDefinition("ordinary", { params: { private: "fixture-secret" } });
+  const provider = { ...native, models: [model] };
+  const policy = vi
+    .spyOn(policyArtifacts, "resolveProviderPolicySurfaceForOwner")
+    .mockImplementation(() => {
+      throw new Error("broken fixture policy");
+    });
+  try {
+    const inventory = projectPluginModelCatalogProvider({
+      provider,
+      id: "fixture",
+      manifest: metadata.manifestRegistry.plugins[0],
+      listedModels: provider.models,
+      mergedModels: provider.models,
+    });
+    expect(inventory?.models.map(({ id, params }) => ({ id, params }))).toEqual([
+      { id: "ordinary", params: undefined },
+    ]);
+  } finally {
+    policy.mockRestore();
+  }
 });
 
 const customProvider = providerEntry("https://proxy.example/v1");

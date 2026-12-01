@@ -302,6 +302,12 @@ export type SessionHistoryWorkerInput =
       env: NodeJS.ProcessEnv;
       cursor: TranscriptActiveFactsBackfillCursor;
     }
+  | {
+      kind: "plugin-model-catalog";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      pluginIds?: readonly string[];
+    }
   | AgentToolUsageReadInput
   | AgentToolUsageImportReadInput
   | SessionRetirementReadWorkerInput
@@ -401,6 +407,7 @@ export type SessionHistoryWorkerPreparedInput =
 
 export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValues &
   SessionTranscriptHydrationWorkerValues & {
+    "plugin-model-catalog": { kind: "plugin-model-catalog"; error?: string };
     "transcript-facts-discover": {
       kind: "transcript-facts-discover";
       result: { supported: boolean; sessions: TranscriptActiveFactsBackfillSession[] };

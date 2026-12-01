@@ -1,3 +1,4 @@
+import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -60,7 +61,10 @@ describe("ClawRouter Cohere compatibility client", () => {
     vi.restoreAllMocks();
     clearLiveCatalogCacheForTests();
   });
-  const discover = async (payload = catalog()) => {
+  const discover = async (
+    payload = catalog(),
+    requestedModel?: Parameters<typeof buildClawRouterProviderConfig>[0]["requestedModel"],
+  ) => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
       response: Response.json(payload),
       finalUrl: "https://router.example/v1/catalog",
@@ -69,6 +73,7 @@ describe("ClawRouter Cohere compatibility client", () => {
     return buildClawRouterProviderConfig({
       baseUrl: "https://router.example/v1",
       apiKey: "synthetic-router-key",
+      requestedModel,
     });
   };
 
@@ -173,6 +178,32 @@ describe("ClawRouter Cohere compatibility client", () => {
       expect(result.stopReason).toBe("stop");
     },
   );
+
+  it("refuses a saved compatibility route after the catalog withdraws its offer", async () => {
+    const provider = await discover();
+    const row = provider.models.find((model) => model.id === MODEL)!;
+    const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
+    registry.registerProvider("clawrouter", {
+      api: row.api,
+      baseUrl: row.baseUrl,
+      models: [
+        {
+          id: row.id,
+          name: row.name,
+          reasoning: row.reasoning,
+          input: ["text"],
+          cost: row.cost,
+          maxTokens: row.maxTokens,
+          contextWindow: 4096,
+          params: row.params,
+        },
+      ],
+    });
+    clearLiveCatalogCacheForTests();
+    await expect(
+      discover(catalog(false), { modelId: MODEL, modelRegistry: registry }),
+    ).rejects.toMatchObject({ code: "clawrouter_model_not_offered" });
+  });
 
   it("does not advertise denied or native-v2-only offers", async () => {
     expect((await discover(catalog(false))).models).toEqual([]);

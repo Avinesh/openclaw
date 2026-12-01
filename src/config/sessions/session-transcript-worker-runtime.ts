@@ -142,7 +142,7 @@ export async function prewarmSessionHistoryWorker(
 }
 
 /** Single and batch reads synchronously retain the same lane-aware database owner. */
-export function retainSessionHistoryWorkerDatabase(
+function retainSessionHistoryWorkerDatabaseForRead(
   options: SessionHistoryDatabaseTarget,
   lane: SessionHistoryWorkerLane = historyLane,
 ) {
@@ -450,11 +450,41 @@ export function retainSessionHistoryWorkerDatabase(
       createSessionHistoryWorkerReaders(runRequest),
       { assertCurrent },
     );
-    return { owner, release };
+    return { owner, release, runRequest };
   } catch (error) {
     release();
     throw error;
   }
+}
+
+export function retainSessionHistoryWorkerDatabase(
+  options: SessionHistoryDatabaseTarget,
+  lane: SessionHistoryWorkerLane = historyLane,
+): { owner: SessionHistoryWorkerDatabase; release: () => void } {
+  return retainSessionHistoryWorkerDatabaseForRead(options, lane);
+}
+
+/** Store projections have a read-only lane independent of foreground transcript history. */
+export function readPluginCatalogsOnWarmStoreLane(
+  input: import("../../agents/plugin-model-catalog-read.types.js").PluginModelCatalogReadInput,
+  signal: AbortSignal,
+  timeoutMs: number,
+  acceptFrame: (frame: unknown) => void,
+) {
+  if (isSessionHistoryWorkerCold(sessionStoreLane)) {
+    return undefined;
+  }
+  const retained = retainSessionHistoryWorkerDatabaseForRead(input, sessionStoreLane);
+  return retained
+    .runRequest(
+      () => ({ kind: "plugin-model-catalog", env: input.env, pluginIds: input.pluginIds }) as const,
+      JSON.stringify(input).length * 2,
+      (value) => (value.error ? { error: value.error } : undefined),
+      signal,
+      acceptFrame,
+      { timeoutMs },
+    )
+    .finally(retained.release);
 }
 
 /** Retain each selected reader for the operation. */

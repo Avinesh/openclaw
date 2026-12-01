@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
+import { AUTH_STORE_VERSION } from "../auth-profiles/constants.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { AuthStoragePersistenceError } from "./auth-storage-error.js";
-import type { AuthStorageData } from "./auth-storage-types.js";
+import type { AuthCredential, AuthStorageData } from "./auth-storage-types.js";
+import { resolveLiteralConfigValue } from "./resolve-config-value.js";
 
 export type AuthStorageCatalogSnapshot = {
   authStore: AuthProfileStore;
   credentials: Readonly<AuthStorageData>;
+  readRequestKey?: (provider: string, exchangedSourceToken: boolean) => string | null | undefined;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -14,10 +17,65 @@ export const authStorageCatalogReaders = new WeakMap<
   object,
   {
     env?: NodeJS.ProcessEnv;
+    runtimeApiKeys: ReadonlyMap<string, string>;
     read(): AuthStorageCatalogSnapshot | undefined;
     reload?(): Promise<void>;
   }
 >();
+
+/** Undefined selects the ordinary fallback. Null means a command result cannot be compared offline. */
+function comparableSdkKey(credential: AuthCredential | undefined): string | null | undefined {
+  let value: string | undefined;
+  if (credential?.type === "api_key" && !credential.nativeAuth) {
+    value = credential.key;
+  } else if (
+    credential?.type === "token" &&
+    (credential.expires === undefined || credential.expires > Date.now())
+  ) {
+    value = credential.token;
+  }
+  return value?.startsWith("!") ? null : value && resolveLiteralConfigValue(value);
+}
+
+/** Capture the SDK's request credential without executing commands or refreshing OAuth. */
+export function projectSdkCatalogAuth(
+  credentials: AuthStorageData,
+  overrides: ReadonlyMap<string, string>,
+  canonicalStore?: AuthProfileStore,
+): AuthStorageCatalogSnapshot {
+  let authStore = canonicalStore;
+  if (!authStore) {
+    // Public backends are provider-keyed. Project their comparable values onto default profiles.
+    const selected: AuthStorageData = {};
+    for (const [provider, credential] of Object.entries(credentials)) {
+      if (credential.type === "oauth") {
+        selected[provider] = credential;
+      } else {
+        const key = comparableSdkKey(credential);
+        if (key) {
+          selected[provider] =
+            credential.type === "token" ? { ...credential, token: key } : { type: "api_key", key };
+        }
+      }
+    }
+    for (const [provider, key] of overrides) {
+      if (key) {
+        selected[provider] = { type: "api_key", key };
+      }
+    }
+    authStore = applyAuthStorageData({ version: AUTH_STORE_VERSION, profiles: {} }, selected, {});
+  }
+  return {
+    authStore,
+    credentials,
+    readRequestKey(provider, exchangedSourceToken) {
+      return (
+        overrides.get(provider) ||
+        (exchangedSourceToken ? undefined : comparableSdkKey(credentials[provider]))
+      );
+    },
+  };
+}
 
 export function collectStateOnlyAuthProfileIds(store: AuthProfileStore): string[] {
   const referenced = new Set([

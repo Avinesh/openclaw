@@ -65,6 +65,7 @@ import {
   collectStateOnlyAuthProfileIds,
   materializeAuthStorageStore,
   projectAuthoritativeAuthStorageData,
+  projectSdkCatalogAuth,
 } from "./auth-storage-projection.js";
 import type {
   AuthCredential,
@@ -325,15 +326,18 @@ export class AuthStorage {
     private readonly config?: OpenClawConfig,
   ) {
     this.storage = storage;
-    if (storage instanceof SqliteAuthStorageBackend) {
-      authStorageCatalogReaders.set(this, {
-        read: () =>
-          this.getCanonicalLoadError()
-            ? undefined
-            : { authStore: storage.catalogStore, credentials: this.getAll() },
-        reload: () => this.reloadAsync(),
-      });
-    }
+    authStorageCatalogReaders.set(this, {
+      runtimeApiKeys: this.runtimeOverrides,
+      read: () =>
+        this.loadError
+          ? undefined
+          : projectSdkCatalogAuth(
+              this.getAll(),
+              this.runtimeOverrides,
+              storage instanceof SqliteAuthStorageBackend ? storage.catalogStore : undefined,
+            ),
+      ...(storage.readAsync ? { reload: () => this.reloadAsync() } : {}),
+    });
     if (data) {
       this.setData(data);
     } else {

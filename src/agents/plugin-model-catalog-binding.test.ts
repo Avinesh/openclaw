@@ -6,6 +6,7 @@ import {
   createOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { apiKey, authStore, oauth, providerConfig } from "./model-catalog-fixtures.test-support.js";
+import { getPluginModelCatalogBinding } from "./plugin-model-catalog-binding.js";
 import { readGeneratedPluginModelCatalogProviders } from "./sessions/model-registry-sources.js";
 import { boundCatalog, pluginOwnerSnapshot } from "./sessions/model-registry.test-support.js";
 
@@ -109,4 +110,53 @@ it("rejects old rows after changing only the ambient OpenAI base URL", () => {
   expect(saved.restore({ env: { ...env, SHLVL: "2" } })).toEqual(saved.providers);
   expect(saved.restore({ env: { OPENAI_BASE_URL: "https://second.example/v1" } })).toEqual({});
   expect(saved.restore({ env: {} })).toEqual({});
+});
+
+it("restores the bundled Ollama listing only for the source that published its local marker", () => {
+  const provider = "ollama";
+  const marker = "ollama-local";
+  const baseUrl = "http://127.0.0.1:11434";
+  const config = providerConfig(provider, { api: "ollama", apiKey: marker, baseUrl, models: [] });
+  const facts = {
+    config,
+    env: {},
+    authStore: authStore({}),
+    metadata: pluginOwnerSnapshot(provider, provider, { nonSecretAuthMarkers: [marker] }),
+  };
+  const entry = { baseUrl, models: [{ id: "pulled" }] };
+  const observation = {
+    method: "apiKey",
+    provider,
+    auth: { apiKey: marker, mode: "api_key" },
+  } as const;
+  expect(
+    getPluginModelCatalogBinding({ ...facts, provider, pluginId: provider, observation }),
+  ).toBeUndefined();
+  const { contents } = boundCatalog(provider, provider, entry, {
+    ...facts,
+    listedApiKey: marker,
+    observation,
+  });
+  const restore = (cfg: typeof config) =>
+    readGeneratedPluginModelCatalogProviders({
+      catalogPluginId: provider,
+      pluginMetadataSnapshot: facts.metadata,
+      config: cfg,
+      env: {},
+      parsedCatalog: JSON.parse(contents),
+      providers: { ollama: entry },
+      authStore: facts.authStore,
+      hasAuth: () => true,
+    });
+  expect(restore(config)).toEqual({ ollama: entry });
+  expect(
+    restore(
+      providerConfig(provider, {
+        api: "ollama",
+        apiKey: marker,
+        baseUrl: "https://other.example",
+        models: [],
+      }),
+    ),
+  ).toEqual({});
 });

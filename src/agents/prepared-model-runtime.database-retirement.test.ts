@@ -10,7 +10,6 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import * as agentDatabase from "../state/openclaw-agent-execution.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import * as catalogExecution from "./plugin-model-catalog-execution.js";
-import * as catalogReader from "./plugin-model-catalog-read.js";
 import {
   getPreparedModelRuntimeSnapshot,
   prepareModelRuntimeSnapshot,
@@ -54,11 +53,8 @@ async function duringDatabasePreparation(start: () => Promise<void>, inspect: ()
 }
 
 it.each(["fixture", "manual"])(
-  "starts only a known catalog endpoint during storage preparation for %s and reads once after auth",
+  "reads the selected catalogs once after storage preparation and auth capture for %s",
   async (provider) => {
-    using endpoint = vi
-      .spyOn(catalogReader, "preparePluginModelCatalogReadWorker")
-      .mockResolvedValue(undefined);
     using read = vi
       .spyOn(catalogExecution, "loadPersistedPluginModelCatalogs")
       .mockResolvedValue([]);
@@ -69,7 +65,6 @@ it.each(["fixture", "manual"])(
     const calls = await duringDatabasePreparation(
       () => refresh(cfg, { ...startupOptions, pluginMetadataSnapshot }),
       () => {
-        expect(endpoint).toHaveBeenCalledTimes(provider === "fixture" ? 1 : 0);
         expect(fixture.mocks.discoverAuthStorage).not.toHaveBeenCalled();
         expect(read).not.toHaveBeenCalled();
       },

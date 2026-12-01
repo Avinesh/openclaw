@@ -2,6 +2,7 @@ import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { LEGACY_SECRETREF_ENV_MARKER_PREFIX, parseSecretRef } from "../config/types.secrets.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   withCanonicalAuthProfileCredentialObserver,
@@ -23,7 +24,7 @@ export type PluginModelCatalogAuthSnapshot = Array<{
   credentials: Record<string, string[]>;
 }>;
 
-export function configuredPluginModelCatalogCredentialCopies(config?: OpenClawConfig): string[] {
+function configuredPluginModelCatalogCredentialCopies(config?: OpenClawConfig): string[] {
   // Authored values and their env markers already have a recovery source outside the cache.
   return Object.values(config?.models?.providers ?? {}).flatMap((provider) =>
     [
@@ -39,6 +40,32 @@ export function configuredPluginModelCatalogCredentialCopies(config?: OpenClawCo
           : [];
     }),
   );
+}
+
+export type PluginModelCatalogRecoveryInput = {
+  mergeListings?: boolean;
+  sourceConfig?: OpenClawConfig;
+  pluginMetadataSnapshot?: PluginMetadataSnapshot;
+  authSnapshot?: PluginModelCatalogAuthSnapshot;
+};
+
+/** Capture marker policy outside the SQLite transaction, from the listing's installed plugins. */
+export async function preparePluginModelCatalogRecovery(
+  input: PluginModelCatalogRecoveryInput,
+  env: NodeJS.ProcessEnv,
+) {
+  const apiKeyMarkers =
+    input.mergeListings && input.authSnapshot && input.pluginMetadataSnapshot
+      ? (await import("./models-config.providers.secrets.js")).prepareCatalogAuthLookup(
+          input.sourceConfig ?? {},
+          env,
+          input.pluginMetadataSnapshot,
+        ).markers
+      : undefined;
+  return {
+    apiKeyMarkers,
+    configuredCopies: configuredPluginModelCatalogCredentialCopies(input.sourceConfig),
+  };
 }
 
 export function pluginModelCatalogCredentialValues(

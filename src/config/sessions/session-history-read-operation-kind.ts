@@ -11,6 +11,7 @@ const historyReadKinds = [
   "board-widget-document",
   "transcript-match",
   "branch-summaries",
+  "session-identity-evidence",
   "session-title-fields",
   "session-preview",
   "model-context",

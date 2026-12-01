@@ -1,5 +1,5 @@
 /** Lightweight contracts shared by provider policy resolution and its metadata cache. */
-import type { ModelProviderConfig } from "../config/types.models.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderFastModePolicyContext,
@@ -53,6 +53,17 @@ export type InspectEmbeddingProviderSetup = (params: {
 
 /** Provider policy hooks supported by bundled and trusted official plugins. */
 export type ProviderPolicySurface = {
+  /** Select primitive listing facts and, for a public subroute, its path below the provider URL. */
+  describeCatalogModelRoute?: (
+    model: Pick<ModelDefinitionConfig, "api" | "baseUrl" | "params">,
+    providerBaseUrl: string,
+  ) =>
+    | {
+        parameter: string;
+        fields: Readonly<Record<string, "string" | "boolean" | "string[]">>;
+        publicPath?: string;
+      }
+    | undefined;
   resolveModelAuthPolicy?: (
     ctx: ProviderModelAuthPolicyContext,
   ) => ProviderModelAuthPolicy | undefined;

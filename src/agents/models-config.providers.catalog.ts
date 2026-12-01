@@ -18,7 +18,7 @@ type ProviderModelConfig = NonNullable<
   NonNullable<ModelsConfig["providers"]>[string]["models"]
 >[number];
 
-function normalizeProviderModelsForConfig(
+export function normalizeProviderModelsForConfig(
   providerKey: string,
   provider: ProviderConfig,
 ): ProviderConfig {

@@ -93,6 +93,7 @@ export function stripPluginModelCatalogCredentials(
   contents: string,
   credentials?: ReadonlySet<string>,
   unmatched: "keep" | "reject" = "keep",
+  isApiKeyMarker?: (value: string) => boolean,
 ): string | null {
   let parsed: unknown;
   try {
@@ -111,7 +112,11 @@ export function stripPluginModelCatalogCredentials(
       (value.startsWith("Bearer ") && credentials.has(value.slice(7))));
   const strip = (entry: Record<string, unknown>): boolean => {
     if (entry.apiKey !== undefined) {
-      if (credentials === undefined || matches(entry.apiKey)) {
+      if (
+        credentials === undefined ||
+        matches(entry.apiKey) ||
+        (typeof entry.apiKey === "string" && isApiKeyMarker?.(entry.apiKey))
+      ) {
         delete entry.apiKey;
         changed = true;
       } else if (typeof entry.apiKey !== "string" || unmatched === "reject") {

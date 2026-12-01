@@ -72,6 +72,7 @@ export async function loadPersistedPluginModelCatalogs(
   agentDir: string,
   pluginIds?: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
+  storeReader?: Parameters<typeof readPluginModelCatalogsInWorker>[2],
 ): Promise<PersistedPluginModelCatalog[]> {
   if (pluginIds?.length === 0) {
     return [];
@@ -113,6 +114,7 @@ export async function loadPersistedPluginModelCatalogs(
           pluginIds: pluginIds && [...pluginIds],
         },
         controller.signal,
+        storeReader,
       );
       assertDatabaseFileIdentity(await stat(options.path, { bigint: true }), identity);
       assertCurrent();

@@ -20,6 +20,7 @@ export function mergePluginModelCatalogListings(
   previous: string,
   update: string,
   recoverableKeys?: ReadonlySet<string>,
+  isApiKeyMarker?: (value: string) => boolean,
 ): string {
   let saved: Record<string, unknown> | undefined;
   try {
@@ -36,7 +37,12 @@ export function mergePluginModelCatalogListings(
   if (!oldBindings) {
     if (
       recoverableKeys &&
-      stripPluginModelCatalogCredentials(JSON.stringify(saved), recoverableKeys, "reject") === null
+      stripPluginModelCatalogCredentials(
+        JSON.stringify(saved),
+        recoverableKeys,
+        "reject",
+        isApiKeyMarker,
+      ) === null
     ) {
       // Keep Doctor's recovery source until every credential value has a canonical copy.
       return previous;

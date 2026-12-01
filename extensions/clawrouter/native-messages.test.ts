@@ -235,6 +235,42 @@ it.each(["removed", "malformed", "explicitly denied legacy"])(
   },
 );
 
+it("refuses a removed Messages offer for a display-only row on a Responses provider", async () => {
+  const body = catalog();
+  await fixture(async ({ prepare, provider, origin, seen }) => {
+    const admitted = await prepare();
+    const row = {
+      id: selected,
+      name: "My model",
+      // Runtime config has materialized the provider default for the name-only row.
+      api: "openai-responses" as const,
+      reasoning: admitted.reasoning,
+      input: admitted.input,
+      cost: admitted.cost,
+      maxTokens: admitted.maxTokens,
+      contextWindow: 1000,
+    };
+    const configured = { api: "openai-responses" as const, baseUrl: origin + "/v1", models: [row] };
+    const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
+    registry.registerProvider("clawrouter", {
+      ...configured,
+      models: [{ ...row, params: admitted.params }],
+    });
+    body.providers.splice(0);
+    clearLiveCatalogCacheForTests();
+    await expect(
+      provider.prepareDynamicModel?.({
+        config: { models: { providers: { clawrouter: configured } } },
+        provider: "clawrouter",
+        modelId: selected,
+        modelRegistry: registry,
+        providerConfig: configured,
+      }),
+    ).rejects.toThrow(notOffered());
+    expect(seen.map(({ path }) => path)).toEqual(["/v1/catalog", "/v1/catalog"]);
+  }, body);
+});
+
 it.each([false, true])(
   "rejects ambiguous native Messages bindings, reverse=%s",
   async (reverse) => {

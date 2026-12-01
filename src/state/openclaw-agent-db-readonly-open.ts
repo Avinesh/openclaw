@@ -15,7 +15,7 @@ import {
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
-import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-open.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { prepareAgentDeletionJournalStatus } from "./agent-deletion-journal-status.js";

@@ -52,10 +52,11 @@ export function getPluginModelCatalogBinding(params: {
   credentials?: Readonly<AuthStorageData>;
   observation?: PluginModelCatalogCredentialObservation;
   method?: PluginModelCatalogCredentialObservation["method"];
+  listedApiKey?: unknown;
+  readRequestKey?: (provider: string, exchangedSourceToken: boolean) => string | null | undefined;
 }): string | undefined {
   const { config, metadata, authStore, pluginId, observation } = params;
   const provider = normalizeProviderId(params.provider);
-  const method = observation?.method ?? params.method ?? "apiKey";
   const registry = metadata?.manifestRegistry;
   const plugin = registry?.plugins.find((p) => p.id === pluginId);
   const installed: Partial<InstalledPluginIndexRecord> | undefined = metadata?.index?.plugins.find(
@@ -76,6 +77,22 @@ export function getPluginModelCatalogBinding(params: {
     return undefined;
   }
 
+  // The bundled Ollama discovery hook returns its declared local marker only when it lists
+  // without sending a credential. Bind that successful source to the same endpoint and config.
+  const localMarker =
+    plugin.origin === "bundled" &&
+    provider === "ollama" &&
+    pluginId === provider &&
+    plugin.nonSecretAuthMarkers?.length === 1
+      ? plugin.nonSecretAuthMarkers[0]
+      : undefined;
+  const localListing =
+    localMarker &&
+    (observation
+      ? observation.method === "apiKey" && params.listedApiKey === localMarker
+      : params.method === "source");
+  const method = localListing ? "source" : (observation?.method ?? params.method ?? "apiKey");
+
   const env = config.env ? createConfigRuntimeEnv(config, params.env) : params.env;
   const lookup = {
     config,
@@ -91,7 +108,13 @@ export function getPluginModelCatalogBinding(params: {
   }
 
   let auth = observation?.method === "source" ? undefined : observation?.auth;
-  if (method === "source") {
+  const exchangedSourceToken = method === "source" && !localListing;
+  const sdkRequestKey = params.readRequestKey?.(provider, exchangedSourceToken);
+  if (sdkRequestKey === null || (exchangedSourceToken && sdkRequestKey)) {
+    // An SDK request-key override cannot attest the credential used in a source-token exchange.
+    return undefined;
+  }
+  if (exchangedSourceToken) {
     const setup = plugin.setup?.providers?.find((entry) => entry.id === target);
     // Only the bundled Copilot catalog runs the observed GitHub token exchange.
     if (
@@ -157,6 +180,17 @@ export function getPluginModelCatalogBinding(params: {
         auth = { profileId: id, mode: "oauth" };
       }
     }
+  }
+  if (localListing) {
+    // A newly selected stored bearer can authenticate local discovery. The endpoint and
+    // authored credentials (including resolved env references) are already fingerprinted below.
+    if (!observation && auth.profileId && auth.discoveryApiKey) {
+      return undefined;
+    }
+    auth = { discoveryApiKey: localMarker };
+  }
+  if (sdkRequestKey && auth.discoveryApiKey !== sdkRequestKey) {
+    return undefined;
   }
   const profileId = auth.profileId;
   const profile = profileId ? authStore.profiles[profileId] : undefined;

@@ -1,4 +1,5 @@
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import type {
   ProviderFastModePolicyContext,
   ProviderNativeWebSearchPolicyContext,
@@ -6,10 +7,94 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import {
   asOptionalRecord,
+  normalizeOptionalString,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  clawRouterProviderPaths,
+  isClawRouterRouteId,
+  normalizeClawRouterApiBaseUrl,
+  normalizeClawRouterRootUrl,
+} from "./base-url.js";
 
 export const CLAWROUTER_ROUTE_METADATA_KEY = "clawrouterRoute";
+
+export type ClawRouterRouteMetadata = {
+  catalogProviderId?: string;
+  manifestEndpoint?: string;
+  api: NonNullable<ModelDefinitionConfig["api"]>;
+  baseUrl: string;
+  upstreamModel?: string;
+  serviceTiers?: string[];
+  permittedServiceTiers?: string[];
+  hostedWebSearch?: true;
+};
+
+export function readClawRouterTransport(
+  params: ProviderRuntimeModel["params"],
+): Pick<ClawRouterRouteMetadata, "api" | "baseUrl" | "upstreamModel"> | undefined {
+  const row = asOptionalRecord(params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
+  const baseUrl = normalizeOptionalString(row?.baseUrl);
+  const api = normalizeOptionalString(row?.api);
+  if (
+    !baseUrl ||
+    (api !== "openai-responses" &&
+      api !== "openai-completions" &&
+      api !== "anthropic-messages" &&
+      api !== "google-generative-ai" &&
+      api !== "bedrock-converse-stream")
+  ) {
+    return undefined;
+  }
+  const upstreamModel = normalizeOptionalString(row?.upstreamModel);
+  return {
+    api,
+    baseUrl,
+    ...(upstreamModel ? { upstreamModel } : {}),
+  };
+}
+
+const catalogRouteFacts = {
+  parameter: CLAWROUTER_ROUTE_METADATA_KEY,
+  fields: {
+    upstreamModel: "string",
+    hostedWebSearch: "boolean",
+    serviceTiers: "string[]",
+    permittedServiceTiers: "string[]",
+  },
+} as const;
+
+export function describeCatalogModelRoute(
+  model: Pick<ModelDefinitionConfig, "api" | "baseUrl" | "params">,
+  providerBaseUrl: string,
+) {
+  const baseUrl = model.baseUrl ?? providerBaseUrl;
+  if (baseUrl === normalizeClawRouterApiBaseUrl(providerBaseUrl)) {
+    return catalogRouteFacts;
+  }
+  const route = asOptionalRecord(model.params?.[CLAWROUTER_ROUTE_METADATA_KEY]);
+  const paths = clawRouterProviderPaths(route?.catalogProviderId);
+  if (paths && route) {
+    const root = normalizeClawRouterRootUrl(providerBaseUrl);
+    const native = root + paths.native;
+    const suffix = baseUrl.slice(native.length);
+    const nativeMount =
+      baseUrl.startsWith(native) &&
+      /^(?:\/(?:anthropic|compatibility\/v1|v\d+(?:alpha|beta)?))?$/u.test(suffix);
+    const manifest =
+      model.api === "bedrock-converse-stream" &&
+      isClawRouterRouteId(route.manifestEndpoint) &&
+      baseUrl === `${root}${paths.proxy}/${route.manifestEndpoint}`;
+    if (nativeMount || manifest) {
+      // Both kinds are rooted below the configured catalog. Other offer paths stay live-only.
+      return {
+        ...catalogRouteFacts,
+        publicPath: baseUrl.slice(providerBaseUrl.replace(/\/+$/u, "").length + 1),
+      };
+    }
+  }
+  return catalogRouteFacts;
+}
 
 /**
  * Routed ids are `<vendor>/<upstream>`; the upstream reports its own id without the vendor

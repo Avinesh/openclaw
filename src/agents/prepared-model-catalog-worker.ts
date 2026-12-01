@@ -661,6 +661,7 @@ export function createPreparedModelCatalogWorker(
             input.agentDir,
             env,
             workerInput.sourceConfigForSecrets,
+            metadataSnapshot,
           );
       const message = await request({ kind: "catalog", providerIds, refresh }, onRecovery);
       if (message.kind !== "catalog") {

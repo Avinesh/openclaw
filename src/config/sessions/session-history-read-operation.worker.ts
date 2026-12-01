@@ -2,6 +2,7 @@ import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identi
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
+import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
 import type { SessionHistoryReadOperationRequest } from "./session-history-read-operation-kind.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
@@ -40,6 +41,27 @@ async function prepareHistoryRead(
   retainedDatabase?: OpenClawAgentReadOnlyDatabase,
 ): Promise<() => SessionTranscriptWorkerValues[SessionHistoryReadOperationRequest["kind"]]> {
   switch (request.kind) {
+    case "session-identity-evidence": {
+      const [
+        { readSessionIdentityEvidenceInDatabase },
+        { readWithCanonicalSessionReaderContinuation },
+      ] = await Promise.all([
+        import("./session-accessor.sqlite-entry-availability.js"),
+        import("./session-canonical-key.js"),
+      ]);
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+        (database) =>
+          readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
+            readSessionIdentityEvidenceInDatabase(database, request.identities),
+          ),
+        (reason) =>
+          request.identities.map((): SessionIdentityEvidenceResult =>
+            reason === "database-missing" ? { status: "absent" } : { status: "unknown", reason },
+          ),
+      );
+      return () => ({ kind: request.kind, evidence: read() });
+    }
     case "transcript-facts-discover": {
       const [{ discoverTranscriptActiveFactsBackfillSessions }, { isPostgresSqlConnection }] =
         await Promise.all([

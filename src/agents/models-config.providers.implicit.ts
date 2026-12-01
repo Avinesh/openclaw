@@ -47,7 +47,7 @@ import {
   resolveExistingImplicitProviderFromContext,
   resolveLiveProviderCatalogTimeoutMs,
   runObservedProviderCatalog,
-  selectProviderListingObservation,
+  selectProviderListing,
   reportProviderCatalogSecretFailure,
 } from "./models-config.providers.catalog-context.js";
 import {
@@ -95,7 +95,7 @@ type ImplicitProviderParams = {
     provider: string,
     pluginId: string,
     authStore: AuthProfileStore,
-    observation?: PluginModelCatalogCredentialObservation,
+    listing: ReturnType<typeof selectProviderListing>,
   ) => void;
   onEmptyListing?: (provider: string, pluginId: string) => void;
 };
@@ -123,7 +123,6 @@ async function resolvePluginImplicitProviders(
     Pick<PreparedProviderStaticCatalog["entries"][number], "providerConfigs" | "failed">
   >,
 ): Promise<Record<string, ProviderConfig>> {
-  const byOrder = groupPluginDiscoveryProvidersByOrder(providers);
   const merged: Record<string, ProviderConfig> = {};
   const selectedProviderIds = ctx.providerDiscoveryScope
     ? new Set([...ctx.providerDiscoveryScope.values()].flat())
@@ -136,7 +135,7 @@ async function resolvePluginImplicitProviders(
     const pluginId = provider.pluginId ?? normalizeProviderId(provider.id);
     catalogCountsByPluginId.set(pluginId, (catalogCountsByPluginId.get(pluginId) ?? 0) + 1);
   }
-  for (const group of Object.values(byOrder)) {
+  for (const group of Object.values(groupPluginDiscoveryProvidersByOrder(providers))) {
     const discovered: Record<string, ProviderConfig> = {};
     const { results, hasError, firstError } = await runTasksWithConcurrency({
       limit: 4,
@@ -373,13 +372,14 @@ async function resolvePluginImplicitProviders(
               ctx.normalizeProviderForScope(providerId),
           );
           const ready = scope.filter((outcome) => outcome.status === "ready");
-          if (result.freshListing && (!scope.length || ready.length)) {
-            ctx.onAcceptedListing?.(
+          if (result.freshListing && (!scope.length || ready.length) && ctx.onAcceptedListing) {
+            const listing = selectProviderListing(
               providerId,
-              pluginId,
-              ctx.authStore,
-              selectProviderListingObservation(providerId, result.observations, ready),
+              implicitProvider,
+              result.observations,
+              ready,
             );
+            ctx.onAcceptedListing(providerId, pluginId, ctx.authStore, listing);
           }
         }
       }

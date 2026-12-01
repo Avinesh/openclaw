@@ -14,7 +14,11 @@ import {
   normalizeOptionalString,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
+import {
+  clawRouterProviderPaths,
+  isClawRouterRouteId,
+  normalizeClawRouterApiBaseUrl,
+} from "./base-url.js";
 
 export type ClawRouterCapabilityOffer = {
   providerId: string;
@@ -86,9 +90,10 @@ export function readClawRouterCapabilityOffers(
   for (const value of catalog.providers) {
     const provider = asOptionalRecord(value);
     const providerId = normalizeOptionalString(provider?.id);
+    const providerPaths = clawRouterProviderPaths(providerId);
     if (
       !providerId ||
-      !/^[a-z0-9][a-z0-9_-]*$/u.test(providerId) ||
+      !providerPaths ||
       provider?.allowed !== true ||
       provider.executable !== true ||
       !Array.isArray(provider.routes) ||
@@ -111,8 +116,7 @@ export function readClawRouterCapabilityOffers(
       const responseFormat = normalizeOptionalString(route?.responseFormat);
       const path = normalizeOptionalString(route?.path);
       if (
-        !endpoint ||
-        !/^[a-z0-9][a-z0-9_-]*$/u.test(endpoint) ||
+        !isClawRouterRouteId(endpoint) ||
         !path ||
         !requestFormat ||
         !responseFormat ||
@@ -140,10 +144,10 @@ export function readClawRouterCapabilityOffers(
         continue;
       }
       const expected =
-        routeKind === "native" && provider.nativeBaseUrl === `/v1/native/${providerId}`
+        routeKind === "native" && provider.nativeBaseUrl === providerPaths.native
           ? `${provider.nativeBaseUrl}${path}`
           : routeKind === "manifest"
-            ? `/v1/proxy/${providerId}/${endpoint}`
+            ? `${providerPaths.proxy}/${endpoint}`
             : routeKind === "unified"
               ? UNIFIED_ROUTES[requestFormat]
               : undefined;

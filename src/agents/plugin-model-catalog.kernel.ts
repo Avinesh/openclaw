@@ -60,6 +60,7 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
   deleteMissing?: boolean;
   mergeListings?: boolean;
   recoverableKeys?: ReadonlySet<string>;
+  isApiKeyMarker?: (value: string) => boolean;
   removedCredentials?: ReadonlySet<string>;
   updatedAt: number;
 }): PluginModelCatalogReplacement {
@@ -140,7 +141,12 @@ export function replacePluginModelCatalogEntriesInDatabase(params: {
     const previous = existingByPluginId.get(pluginId);
     const published =
       params.mergeListings && previous
-        ? mergePluginModelCatalogListings(previous, contents, params.recoverableKeys)
+        ? mergePluginModelCatalogListings(
+            previous,
+            contents,
+            params.recoverableKeys,
+            params.isApiKeyMarker,
+          )
         : contents;
     if (previous !== published) {
       queueCacheEntry(PLUGIN_MODEL_CATALOG_CACHE_SCOPE, pluginId, published);

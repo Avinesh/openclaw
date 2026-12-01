@@ -285,8 +285,9 @@ export async function reportProviderCatalogSecretFailure(
   return true;
 }
 
-export function selectProviderListingObservation(
+export function selectProviderListing(
   providerId: string,
+  listing: ProviderConfig,
   observations: readonly PluginModelCatalogCredentialObservation[],
   ready: readonly ProviderCatalogOutcome[],
 ) {
@@ -320,7 +321,12 @@ export function selectProviderListingObservation(
           (selected.auth.discoveryApiKey ?? selected.auth.apiKey)
       );
     });
-  return same ? selected : undefined;
+  return {
+    models: listing.models,
+    // Config-only results can repeat an authored marker without inspecting the endpoint.
+    listedApiKey: ready.some((outcome) => outcome.modelIdCatalog) ? listing.apiKey : undefined,
+    observation: same ? selected : undefined,
+  };
 }
 
 export function runObservedProviderCatalog(

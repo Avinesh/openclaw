@@ -346,6 +346,7 @@ export async function ensureOpenClawModelsJsonWithInput(
           agentDir,
           pluginCatalogWrites: plan.pluginCatalogWrites,
           mergeListings: context.cfg.models?.mode !== "replace",
+          pluginMetadataSnapshot: context.pluginMetadataSnapshot,
           sourceConfig: context.sourceConfigForSecrets,
           authSnapshot,
           env: context.env,

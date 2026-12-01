@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { runOutsideAgentDatabasePreparation } from "../state/agent-database-admission.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import { capturePluginModelCatalogAuth } from "./plugin-model-catalog-auth.js";
@@ -19,6 +20,7 @@ export async function preparePluginModelCatalogSave(
   agentDir: string,
   env: NodeJS.ProcessEnv,
   sourceConfig: OpenClawConfig,
+  pluginMetadataSnapshot?: PluginMetadataSnapshot,
 ) {
   const authSnapshot = await capturePluginModelCatalogAuth(agentDir, env);
   return async (pluginCatalogWrites: Record<string, string>, mergeListings: boolean) => {
@@ -32,6 +34,7 @@ export async function preparePluginModelCatalogSave(
             pluginCatalogWrites,
             mergeListings,
             sourceConfig,
+            pluginMetadataSnapshot,
             authSnapshot,
             env,
           }),

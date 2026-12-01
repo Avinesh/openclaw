@@ -12,7 +12,6 @@ import type {
 } from "../../infra/session-cost-usage-worker.types.js";
 import { serveOwnedWorkerTasks } from "../../infra/worker-task-server.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import type { SessionIdentityEvidenceResult } from "./session-accessor.sqlite-entry-availability.js";
 import { isSessionHistoryReadOperation } from "./session-history-read-operation-kind.js";
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
@@ -37,6 +36,7 @@ if (startup?.databaseEngineSelection) {
 let releaseReadValidation:
   | typeof import("../../state/openclaw-agent-db-validation-cache.js").releaseOpenClawAgentDatabaseReadValidation
   | undefined;
+let catalogTaskFailed = false;
 const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
 
 export const startHostedWorker = serveOwnedWorkerTasks(
@@ -52,6 +52,22 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       .releaseOpenClawAgentDatabaseReadValidation;
     // SAFETY: The paired runtime constructs this request; the SQLite snapshot validates admission.
     const request = input as SessionTranscriptWorkerRequest | UsageCostWorkerInput;
+    if (request.kind === "plugin-model-catalog") {
+      try {
+        const { streamPluginModelCatalogs } =
+          await import("../../agents/plugin-model-catalog-read-task.js");
+        const result = await streamPluginModelCatalogs(
+          { ...request.database, env: request.env, pluginIds: request.pluginIds },
+          channel,
+        );
+        return { ok: true, value: { kind: request.kind, ...result } };
+      } catch (error) {
+        // Ordinary database refusal is a task result. A failed close or transfer must
+        // retire this reader before another operation can borrow its native resources.
+        catalogTaskFailed = true;
+        throw error;
+      }
+    }
     if (request.kind === "transcript-match") {
       request.request.diagnostics = {
         caller: request.request.caller,
@@ -360,29 +376,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           await import("./combined-store-topology.worker.js");
         return readCombinedSessionStoreTopology(request.request);
       }
-      if (request.kind === "session-identity-evidence") {
-        const { withOpenClawAgentDatabaseReadOnly } =
-          await import("../../state/openclaw-agent-db-readonly.js");
-        const { readSessionIdentityEvidenceInDatabase } =
-          await import("./session-accessor.sqlite-entry-availability.js");
-        const { readWithCanonicalSessionReaderContinuation } =
-          await import("./session-canonical-key.js");
-        const result = withOpenClawAgentDatabaseReadOnly(
-          (database) =>
-            readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
-              readSessionIdentityEvidenceInDatabase(database, request.identities),
-            ),
-          { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
-        );
-        const evidence: SessionIdentityEvidenceResult[] = result.found
-          ? result.value
-          : request.identities.map(() =>
-              result.reason === "database-missing"
-                ? { status: "absent" }
-                : { status: "unknown", reason: result.reason },
-            );
-        return { kind: "session-identity-evidence" as const, evidence };
-      }
       if (request.kind === "session-entry-read") {
         const { readSessionEntryResult } = await import("./session-entry-read-result.worker.js");
         return readSessionEntryResult(request);
@@ -675,6 +668,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     }
   },
   {
+    get retireOnError() {
+      return catalogTaskFailed;
+    },
     transferList(reply) {
       if (!reply.ok) {
         return [];

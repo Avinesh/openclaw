@@ -97,10 +97,12 @@ export async function resolveConfigValueUncached(config: string): Promise<string
     const shellUtils = process.platform === "win32" ? await import("../shell-utils.js") : undefined;
     return executeCommandUncached(config, shellUtils);
   }
-  if (Object.hasOwn(process.env, config)) {
-    return process.env[config] || undefined;
-  }
-  return config;
+  return resolveLiteralConfigValue(config);
+}
+
+/** Reads the SDK's env-or-literal value after the caller has excluded command expressions. */
+export function resolveLiteralConfigValue(config: string): string | undefined {
+  return Object.hasOwn(process.env, config) ? process.env[config] || undefined : config;
 }
 
 export async function resolveConfigValueOrThrow(

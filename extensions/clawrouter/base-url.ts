@@ -8,3 +8,13 @@ export function normalizeClawRouterRootUrl(baseUrl: string | undefined): string 
 export function normalizeClawRouterApiBaseUrl(baseUrl: string | undefined): string {
   return `${normalizeClawRouterRootUrl(baseUrl)}/v1`;
 }
+
+export function isClawRouterRouteId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_-]*$/u.test(value);
+}
+
+export function clawRouterProviderPaths(providerId: unknown) {
+  return isClawRouterRouteId(providerId)
+    ? { native: `/v1/native/${providerId}`, proxy: `/v1/proxy/${providerId}` }
+    : undefined;
+}

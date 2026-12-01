@@ -1,11 +1,15 @@
 import { ModelInferenceCapabilitiesSchema } from "openclaw/plugin-sdk/decisions";
-import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderPrepareDynamicModelContext,
+  ProviderRuntimeModel,
+} from "openclaw/plugin-sdk/plugin-entry";
 import {
   getCachedLiveProviderModelRows,
   loadBundledModelIdentityFactsResolver,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   MISTRAL_MODEL_TRANSPORT_PATCH,
+  normalizeGooglePreviewModelId,
   XAI_TOOL_MODEL_COMPAT,
   type ModelDefinitionConfig,
   type ModelProviderConfig,
@@ -24,7 +28,12 @@ import {
 } from "./capability-offers.js";
 import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
+import {
+  CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY,
+  type ClawRouterRouteMetadata,
+  readClawRouterTransport,
+  resolveNativeWebSearch,
+} from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
   manifest.modelCatalog.providers.clawrouter.models.find(
@@ -77,15 +86,6 @@ type CatalogProvider = {
   offersDeclared: boolean;
   declaration: Record<string, unknown>;
   uniqueProvider: boolean;
-};
-
-type RouteMetadata = {
-  api: NonNullable<ModelDefinitionConfig["api"]>;
-  baseUrl: string;
-  upstreamModel?: string;
-  serviceTiers?: string[];
-  permittedServiceTiers?: string[];
-  hostedWebSearch?: true;
 };
 
 export function normalizeClawRouterReasoningEfforts(
@@ -287,6 +287,7 @@ function buildRoutedModel(
   let api: NonNullable<ModelDefinitionConfig["api"]>;
   let baseUrl: string;
   let upstreamModel: string | undefined;
+  let manifestEndpoint: string | undefined;
   let endpoint: string | undefined;
 
   if (
@@ -324,6 +325,7 @@ function buildRoutedModel(
     api = "bedrock-converse-stream";
     endpoint = converse.endpoint;
     baseUrl = converseBaseUrl(converse);
+    manifestEndpoint = converse.routeKind === "manifest" ? converse.endpoint : undefined;
     upstreamModel = upstream;
   } else if (
     provider.id === "vercel-ai-gateway" &&
@@ -568,9 +570,10 @@ function buildRoutedModel(
         : (endpointMaxTokens ?? pricingMaxTokens ?? DEFAULT_MAX_TOKENS),
     params: {
       [ROUTE_METADATA_KEY]: {
+        ...(upstreamModel ? { catalogProviderId: provider.id, upstreamModel } : {}),
+        ...(manifestEndpoint ? { manifestEndpoint } : {}),
         api,
         baseUrl,
-        ...(upstreamModel ? { upstreamModel } : {}),
         // Support is not a grant: require this key's exact matching route admission.
         ...(provider.id === "openai" &&
         api === "openai-responses" &&
@@ -583,7 +586,7 @@ function buildRoutedModel(
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }
           : {}),
-      } satisfies RouteMetadata,
+      } satisfies ClawRouterRouteMetadata,
     },
   };
 }
@@ -592,8 +595,10 @@ export async function buildClawRouterProviderConfig(params: {
   apiKey: string;
   discoveryApiKey?: string;
   baseUrl?: string;
-  requestedModelId?: string;
-  requestedModelApi?: ProviderRuntimeModel["api"];
+  requestedModel?: Pick<
+    ProviderPrepareDynamicModelContext,
+    "modelId" | "modelRegistry" | "providerConfig"
+  >;
 }): Promise<ModelProviderConfig & { api: "openai-responses"; baseUrl: string }> {
   const rootUrl = normalizeClawRouterRootUrl(params.baseUrl);
   const rows = await getCachedLiveProviderModelRows({
@@ -608,7 +613,6 @@ export async function buildClawRouterProviderConfig(params: {
   const providers = rows
     .map(parseCatalogProvider)
     .filter((provider): provider is CatalogProvider => Boolean(provider));
-  const apiKey = params.apiKey;
   const resolveNativeModelFacts = await loadBundledModelIdentityFactsResolver();
   const models = new Map<string, ModelDefinitionConfig>();
   for (const provider of providers) {
@@ -620,70 +624,84 @@ export async function buildClawRouterProviderConfig(params: {
       models.set(routed.id, routed);
     }
   }
-  const requestedModelId = params.requestedModelId;
+  const catalog = {
+    baseUrl: `${rootUrl}/v1`,
+    api: "openai-responses" as const,
+    apiKey: params.apiKey,
+  };
+  const ordered = [...models.values()].toSorted((left, right) => left.id.localeCompare(right.id));
+  const requested = params.requestedModel;
+  if (!requested) {
+    return { ...catalog, models: ordered };
+  }
+  // Use publication order when two native Google IDs fold to the same picker row.
+  const selected = ordered.find(
+    (row) =>
+      row.id === requested.modelId ||
+      (row.api === "google-generative-ai" &&
+        row.id.startsWith("google/") &&
+        normalizeGooglePreviewModelId(row.id) === requested.modelId),
+  );
+  if (selected) {
+    // The picker uses the canonical ID. The offer keeps its exact upstream wire ID in params.
+    return {
+      ...catalog,
+      models: [
+        selected.id === requested.modelId ? selected : { ...selected, id: requested.modelId },
+      ],
+    };
+  }
+  const { modelId, modelRegistry, providerConfig } = requested;
+  const registered = modelRegistry?.find(PROVIDER_ID, modelId);
+  const savedRoute = readClawRouterTransport(registered?.params);
+  const requestedApi =
+    providerConfig?.models?.find((model) => model.id === modelId)?.api ??
+    registered?.api ??
+    providerConfig?.api;
+  // A saved native mapping or hosted-tool grant still needs the current credential's offer.
   if (
-    requestedModelId &&
-    !models.has(requestedModelId) &&
-    (params.requestedModelApi === "anthropic-messages" ||
-      rows.some((value) => {
-        const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
-        if (!provider) {
-          return false;
-        }
-        const declaredModels = Array.isArray(provider.models) ? provider.models : [];
-        const routes = Array.isArray(provider.routes) ? provider.routes : [];
-        return (
-          (requestedModelId.startsWith(`${normalizeOptionalString(provider.id)}/`) ||
-            declaredModels.some((model) => asOptionalRecord(model)?.id === requestedModelId)) &&
-          (routes.some(
-            (route) => asOptionalRecord(route)?.requestFormat === "anthropic.messages",
-          ) ||
-            declaredModels.some((model) => {
-              const row = asOptionalRecord(model);
-              return (
-                row?.id === requestedModelId &&
-                normalizeTrimmedStringList(row.capabilities).includes("llm.messages")
-              );
-            }))
-        );
-      }))
+    requestedApi === "anthropic-messages" ||
+    savedRoute?.api === "anthropic-messages" ||
+    (registered &&
+      resolveNativeWebSearch({
+        provider: PROVIDER_ID,
+        api: registered.api,
+        baseUrl: registered.baseUrl,
+        modelParams: registered.params,
+      })) ||
+    (savedRoute?.upstreamModel &&
+      (savedRoute.baseUrl.startsWith(`${rootUrl}/v1/native/`) ||
+        savedRoute.baseUrl.startsWith(`${rootUrl}/v1/proxy/`))) ||
+    rows.some((value) => {
+      const provider = asOptionalRecord(asOptionalRecord(value)?.provider);
+      if (!provider) {
+        return false;
+      }
+      const declaredModels = Array.isArray(provider.models) ? provider.models : [];
+      const routes = Array.isArray(provider.routes) ? provider.routes : [];
+      return (
+        (modelId.startsWith(`${normalizeOptionalString(provider.id)}/`) ||
+          declaredModels.some((model) => asOptionalRecord(model)?.id === modelId)) &&
+        (routes.some((route) => asOptionalRecord(route)?.requestFormat === "anthropic.messages") ||
+          declaredModels.some((model) => {
+            const row = asOptionalRecord(model);
+            return (
+              row?.id === modelId &&
+              normalizeTrimmedStringList(row.capabilities).includes("llm.messages")
+            );
+          }))
+      );
+    })
   ) {
     // An undefined preparation result lets a configured row bypass this catalog denial.
     throw Object.assign(
       new Error(
-        `ClawRouter catalog does not offer ${requestedModelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
+        `ClawRouter catalog does not offer ${modelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
       ),
       { code: CLAWROUTER_MODEL_NOT_OFFERED_CODE },
     );
   }
-  return {
-    baseUrl: `${rootUrl}/v1`,
-    api: "openai-responses",
-    apiKey,
-    models: [...models.values()].toSorted((left, right) => left.id.localeCompare(right.id)),
-  };
-}
-
-function readRouteMetadata(params: ProviderRuntimeModel["params"]): RouteMetadata | undefined {
-  const row = asOptionalRecord(params?.[ROUTE_METADATA_KEY]);
-  const baseUrl = normalizeOptionalString(row?.baseUrl);
-  const api = normalizeOptionalString(row?.api);
-  if (
-    !baseUrl ||
-    (api !== "openai-responses" &&
-      api !== "openai-completions" &&
-      api !== "anthropic-messages" &&
-      api !== "google-generative-ai" &&
-      api !== "bedrock-converse-stream")
-  ) {
-    return undefined;
-  }
-  const upstreamModel = normalizeOptionalString(row?.upstreamModel);
-  return {
-    api,
-    baseUrl,
-    ...(upstreamModel ? { upstreamModel } : {}),
-  };
+  return { ...catalog, models: [] };
 }
 
 function stripRouteMetadata(
@@ -699,7 +717,7 @@ function stripRouteMetadata(
 export function normalizeClawRouterResolvedModel(
   model: ProviderRuntimeModel,
 ): ProviderRuntimeModel | undefined {
-  const route = readRouteMetadata(model.params);
+  const route = readClawRouterTransport(model.params);
   if (!route) {
     return undefined;
   }
@@ -720,7 +738,7 @@ export function prepareClawRouterRequestModel(model: ProviderRuntimeModel): Prov
     model.compat?.supportsStrictMode === undefined
       ? { ...model, compat: { ...model.compat, supportsStrictMode: true } }
       : model;
-  const route = readRouteMetadata(prepared.params);
+  const route = readClawRouterTransport(prepared.params);
   if (!route) {
     return prepared;
   }

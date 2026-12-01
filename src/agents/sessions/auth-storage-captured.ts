@@ -12,6 +12,11 @@ export function createCapturedAuthStorage({
 }: AuthStorageCatalogSnapshot) {
   const storage = AuthStorage.inMemory(credentials);
   const facts = { authStore, credentials, env };
-  authStorageCatalogReaders.set(storage, { env, read: () => facts });
+  const reader = authStorageCatalogReaders.get(storage)!;
+  reader.env = env;
+  reader.read = () =>
+    reader.runtimeApiKeys.size
+      ? { ...facts, readRequestKey: (provider) => reader.runtimeApiKeys.get(provider) || undefined }
+      : facts;
   return storage;
 }

@@ -1,3 +1,4 @@
+import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
@@ -90,9 +91,9 @@ const CATALOG = {
   ],
 };
 
-function buildFetchGuard() {
+function buildFetchGuard(payload: unknown = CATALOG) {
   return vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
-    response: Response.json(CATALOG),
+    response: Response.json(payload),
     finalUrl: "https://clawrouter.example/v1/catalog",
     release: async () => undefined,
   }));
@@ -164,6 +165,58 @@ describe("ClawRouter provider catalog", () => {
       api: "google-generative-ai",
       baseUrl: "https://clawrouter.example/v1/native/google-gemini/v1beta",
     });
+  });
+
+  it("prepares the published Google alias using the catalog's upstream model", async () => {
+    const google = catalogProvider(
+      "google-gemini",
+      "Google",
+      "gemini-4",
+      ["llm.stream"],
+      [["/v1beta/models/${model}:streamGenerateContent", "google.generate_content"]],
+      { id: "google/gemini-4" },
+    );
+    buildFetchGuard({ ...CATALOG, providers: [google] });
+    const modelId = "google/gemini-4-argon";
+    const { models } = await buildClawRouterProviderConfig({
+      apiKey: "router-test-key",
+      requestedModel: { modelId },
+    });
+    expect(models.find((model) => model.id === modelId)?.params?.clawrouterRoute).toMatchObject({
+      api: "google-generative-ai",
+      upstreamModel: "gemini-4",
+    });
+  });
+
+  it("refuses a saved hosted-search route after a successful listing omits its model", async () => {
+    const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
+    const id = "openai/gpt-5.6";
+    const baseUrl = "https://router.example/v1";
+    const api = "openai-responses";
+    registry.registerProvider("clawrouter", {
+      api,
+      baseUrl,
+      models: [
+        {
+          id,
+          name: id,
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 4096,
+          maxTokens: 128,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          params: { clawrouterRoute: { api, baseUrl, hostedWebSearch: true } },
+        },
+      ],
+    });
+    buildFetchGuard({ ...CATALOG, providers: [] });
+    await expect(
+      buildClawRouterProviderConfig({
+        baseUrl,
+        apiKey: "router-test-key",
+        requestedModel: { modelId: id, modelRegistry: registry },
+      }),
+    ).rejects.toMatchObject({ code: "clawrouter_model_not_offered" });
   });
 
   it("retains known native image inputs without granting unknown OpenAI models", async () => {

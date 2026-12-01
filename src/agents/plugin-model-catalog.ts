@@ -27,8 +27,8 @@ import {
 } from "./auth-profiles/sqlite.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import {
-  configuredPluginModelCatalogCredentialCopies,
-  type PluginModelCatalogAuthSnapshot,
+  preparePluginModelCatalogRecovery,
+  type PluginModelCatalogRecoveryInput,
 } from "./plugin-model-catalog-auth.js";
 import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
 import {
@@ -604,14 +604,13 @@ export function migrateLegacyPluginModelCatalogs(params: {
 }
 
 /** Replaces rebuildable provider catalogs in the existing per-agent SQLite cache. */
-export async function replacePersistedPluginModelCatalogs(params: {
-  agentDir: string;
-  pluginCatalogWrites: Readonly<Record<string, string>>;
-  mergeListings?: boolean;
-  sourceConfig?: OpenClawConfig;
-  authSnapshot?: PluginModelCatalogAuthSnapshot;
-  env?: NodeJS.ProcessEnv;
-}): Promise<PluginModelCatalogReplacement> {
+export async function replacePersistedPluginModelCatalogs(
+  params: PluginModelCatalogRecoveryInput & {
+    agentDir: string;
+    pluginCatalogWrites: Readonly<Record<string, string>>;
+    env?: NodeJS.ProcessEnv;
+  },
+): Promise<PluginModelCatalogReplacement> {
   const options = {
     ...pluginModelCatalogDatabaseOptions(params.agentDir),
     env: cloneEnvWithPlatformSemantics(params.env ?? process.env),
@@ -635,13 +634,14 @@ export async function replacePersistedPluginModelCatalogs(params: {
       throw error;
     }
   }
+  const recovery = await preparePluginModelCatalogRecovery(params, options.env);
   return await withPluginModelCatalogWorker(options, planned.size > 0, (scope) =>
     scope.execute({
       type: "catalog.replace",
       input: {
         planned: [...planned],
         mergeListings: params.mergeListings,
-        configuredCopies: configuredPluginModelCatalogCredentialCopies(params.sourceConfig),
+        ...recovery,
         authSnapshot: params.authSnapshot,
         env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
       },

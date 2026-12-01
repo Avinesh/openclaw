@@ -11,6 +11,7 @@ import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openc
 import { loadPersistedAuthProfileStoreAtDatabasePath } from "./auth-profiles/persisted.js";
 import { readAuthProfileRows } from "./auth-profiles/sqlite-json.js";
 import { loadPersistedAuthProfileStoreFromRows } from "./auth-profiles/sqlite-read.js";
+import { matchesNonSecretApiKeyMarker, type PreparedApiKeyMarkers } from "./model-auth-markers.js";
 import {
   pluginModelCatalogCredentialValues,
   type PluginModelCatalogAuthSnapshot,
@@ -37,6 +38,7 @@ export type PluginModelCatalogCredentialOperations = {
       planned: Array<[string, string]>;
       mergeListings?: boolean;
       configuredCopies?: string[];
+      apiKeyMarkers?: PreparedApiKeyMarkers;
       authSnapshot?: PluginModelCatalogAuthSnapshot;
       env: NodeJS.ProcessEnv;
     };
@@ -169,7 +171,7 @@ export function bindSqliteWorkerBackend(
           });
         }
         if (command.type === "catalog.replace") {
-          const { planned, authSnapshot, env } = command.input;
+          const { planned, authSnapshot, env, apiKeyMarkers } = command.input;
           const removedCredentials =
             authSnapshot &&
             findRemovedPluginModelCatalogCredentials(
@@ -182,6 +184,9 @@ export function bindSqliteWorkerBackend(
             database: context.database,
             planned: new Map(planned),
             mergeListings: command.input.mergeListings,
+            isApiKeyMarker: apiKeyMarkers
+              ? (value) => matchesNonSecretApiKeyMarker(value, apiKeyMarkers)
+              : undefined,
             recoverableKeys:
               authSnapshot &&
               new Set([
