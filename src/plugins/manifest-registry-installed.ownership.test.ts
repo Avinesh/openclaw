@@ -43,16 +43,19 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
   it("preserves package entry identities through a persisted cold reload", async () => {
     const stateDir = makeTempDir();
     const packageDir = path.join(stateDir, "extensions", "pack");
-    fs.mkdirSync(packageDir, { recursive: true });
+    fs.mkdirSync(path.join(packageDir, "dist"), { recursive: true });
     writeJson(packageDir, "package.json", {
       name: "pack",
       version: "1.0.0",
-      openclaw: { extensions: ["./one.cjs", "./two.cjs"] },
+      openclaw: {
+        extensions: ["./src/one.ts", "./src/two.ts"],
+        runtimeExtensions: ["./dist/one-bundle.cjs", "./dist/two-bundle.cjs"],
+      },
     });
     writeJson(packageDir, "openclaw.plugin.json", { id: "pack", configSchema: { type: "object" } });
     for (const entry of ["one", "two"]) {
       fs.writeFileSync(
-        path.join(packageDir, `${entry}.cjs`),
+        path.join(packageDir, "dist", `${entry}-bundle.cjs`),
         `module.exports = { id: "pack/${entry}", register() {} };\n`,
         "utf8",
       );
@@ -103,8 +106,8 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     expect(
       allEntries.plugins.map((p) => [p.id, path.basename(p.source), manifestOwner(p)]),
     ).toEqual([
-      ["pack/one", "one.cjs", "pack"],
-      ["pack/two", "two.cjs", "pack"],
+      ["pack/one", "one-bundle.cjs", "pack"],
+      ["pack/two", "two-bundle.cjs", "pack"],
     ]);
 
     const enabledEntries = loadRegistry(registryParams);

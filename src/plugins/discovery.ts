@@ -358,12 +358,11 @@ export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
 ): Array<{ idHint: string; entryPath: string; source: string }> {
   const entryIdSources = groupPluginRecords(resolvePackageRuntimeExtensions(params), (entry) => {
-    const filePath = entry.source;
     const manifestId = params.manifestId;
     const packageName = params.manifest?.name;
     const fallbackId = path.basename(params.packageDir);
     const hasMultipleExtensions = params.extensions.length > 1;
-    const base = path.basename(filePath, path.extname(filePath));
+    const base = path.parse(entry.entryPath).name;
     // Channel ids own transport diagnostics; package candidates retain their shipped plugin identity.
     const pluginId =
       normalizeOptionalString(manifestId) ?? derivePackagePluginIdHint(packageName) ?? fallbackId;
@@ -379,7 +378,7 @@ export function resolvePluginPackageEntries(
         source: params.sourceLabel,
         message:
           `plugin package entries collide on derived id "${idHint}" ` +
-          `(${sources.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
+          `(${sources.map((entry) => entry.entryPath).join(", ")}); ` +
           "rename the entry files to unique basenames",
       });
       continue;

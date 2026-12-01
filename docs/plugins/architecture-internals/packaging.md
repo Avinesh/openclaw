@@ -84,8 +84,10 @@ A plugin directory may include a `package.json` with `openclaw.extensions`:
 ```
 
 Each entry becomes a plugin. If the pack lists multiple extensions, the plugin
-id becomes `<manifestOrPackageName>/<fileBase>` (manifest id wins when
-present; otherwise the unscoped `package.json` name).
+id becomes `<manifestOrPackageName>/<fileBase>`. The manifest id takes precedence
+over the unscoped package name. The file base comes from the declared
+`openclaw.extensions` entry. For example, `./src/safety.ts` keeps the id
+`my-pack/safety` when its `runtimeExtensions` entry points to `./dist/safety-bundle.mjs`.
 
 If your plugin imports npm deps, install them in that directory so
 `node_modules` is available (`npm install` / `pnpm install`).
