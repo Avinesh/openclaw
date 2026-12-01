@@ -305,7 +305,7 @@ struct OnboardingViewSmokeTests {
         #expect(secondaryInvocations == (actions == "dual" ? 1 : 0))
     }
 
-    @Test func `verified AI setup ends configured flows without a final page`() {
+    @Test func `builds with OpenClaw ID keep the local reachability page`() {
         // Memory import, permissions, channels and hatch remain Dashboard-owned.
         // Only the optional OpenClaw ID reachability offer follows AI setup.
         #expect(OnboardingView.pageOrder(
@@ -315,16 +315,18 @@ struct OnboardingViewSmokeTests {
         #expect(OnboardingView.pageOrder(
             for: .local,
             requiresCLIInstall: false,
-            openClawIDEnabled: false) == [0, 3])
-        #expect(OnboardingView.pageOrder(
-            for: .remote,
-            requiresCLIInstall: false) == [0, 4, 3])
+            openClawIDEnabled: true) == [0, 3, 5])
     }
 
-    @Test func `set up later keeps the native ready page`() {
+    @Test func `builds without OpenClaw ID skip the reachability page`() {
         #expect(OnboardingView.pageOrder(
-            for: .unconfigured,
-            requiresCLIInstall: false) == [0, 9])
+            for: .local,
+            requiresCLIInstall: true,
+            openClawIDEnabled: false) == [0, 2, 3])
+        #expect(OnboardingView.pageOrder(
+            for: .local,
+            requiresCLIInstall: false,
+            openClawIDEnabled: false) == [0, 3])
     }
 
     @Test func `reopened onboarding preserves configure later selection`() {
