@@ -401,7 +401,7 @@ export async function scanSessionIngestionSource(params: {
   if (
     !previousSnapshotMatches &&
     previous &&
-    previous.lastContentLine > 0 &&
+    (previous.lastContentLine > 0 || previous.completedRanges?.length) &&
     summary.lineCount > 0
   ) {
     const rescan = await scanSessionEntryLines(params, 0);
@@ -418,7 +418,13 @@ export async function scanSessionIngestionSource(params: {
   return {
     status: "scanned",
     candidates: scan.candidates,
-    fileState: { ...terminalState, lastContentLine: scan.scannedEndIndex },
+    fileState: {
+      ...terminalState,
+      lastContentLine: scan.scannedEndIndex,
+      ...(previousSnapshotMatches && previous.completedRanges
+        ? { completedRanges: previous.completedRanges }
+        : {}),
+    },
     ...(scan.progressBlockIndex !== undefined
       ? { progressBlockIndex: scan.progressBlockIndex }
       : {}),
@@ -435,7 +441,9 @@ async function scanSessionEntryLines(
   const physicalSource = params.source.buildOptions.sessionId
     ? params.source.stateKey
     : path.resolve(params.source.absolutePath);
+  const completedRanges = previous?.completedRanges ?? [];
   const start = (): {
+    rangeIndex: number;
     ids: ReturnType<typeof createHash>;
     prefixIdsHash: string | undefined;
     lastSourceLine: number;
@@ -445,6 +453,7 @@ async function scanSessionEntryLines(
     progressBlockIndex: number | undefined;
     scannedEndIndex: number;
   } => ({
+    rangeIndex: 0,
     ids: createHash("sha256"),
     prefixIdsHash: undefined,
     lastSourceLine: -1,
@@ -472,6 +481,16 @@ async function scanSessionEntryLines(
     }
     // Lines arrive in order; candidates stop at the first line after the cap.
     state.scannedEndIndex = index + 1;
+    while (
+      state.rangeIndex < completedRanges.length &&
+      completedRanges[state.rangeIndex]![1] <= index
+    ) {
+      state.rangeIndex++;
+    }
+    const completed = completedRanges[state.rangeIndex];
+    if (completed && completed[0] <= index) {
+      return;
+    }
     const snippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
     if (snippet.length < SESSION_INGESTION_MIN_SNIPPET_CHARS) {
       return;

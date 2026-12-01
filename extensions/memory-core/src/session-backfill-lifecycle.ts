@@ -82,28 +82,6 @@ function isSessionBackfillRewindBatch(
   return value.version === 1 && "candidates" in value && Array.isArray(value.candidates);
 }
 
-function readSessionBackfillJournal(workspaceDir: string) {
-  return readMemoryCoreWorkspaceEntries<SessionBackfillRewindBatch | SessionBackfillBaseline>({
-    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
-    workspaceDir,
-  });
-}
-
-export async function visitSessionBackfillReceipts(
-  workspaceDir: string,
-  visit: (receipt: SessionBackfillRewindCandidate) => void,
-) {
-  for (const { value } of await readSessionBackfillJournal(workspaceDir)) {
-    if (isSessionBackfillRewindBatch(value)) {
-      for (const receipt of value.candidates) {
-        if (isSessionBackfillRewindCandidate(receipt)) {
-          visit(receipt);
-        }
-      }
-    }
-  }
-}
-
 export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
@@ -111,7 +89,12 @@ export async function rewindSessionBackfillIngestionState(params: {
   completeCoverage: boolean;
   rewoundCandidates: number;
 }> {
-  const entries = await readSessionBackfillJournal(params.workspaceDir);
+  const entries = await readMemoryCoreWorkspaceEntries<
+    SessionBackfillRewindBatch | SessionBackfillBaseline
+  >({
+    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+    workspaceDir: params.workspaceDir,
+  });
   const completeCoverage = entries.some(
     (entry) =>
       entry.key === `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}` &&
@@ -160,8 +143,9 @@ export async function rewindSessionBackfillIngestionState(params: {
   for (const [stateKey, lastContentLine] of rewindLineByStateKey) {
     const current = files[stateKey];
     if (current) {
+      const { completedRanges: _backfillRanges, ...snapshot } = current;
       files[stateKey] = {
-        ...current,
+        ...snapshot,
         lastContentLine: Math.min(current.lastContentLine, lastContentLine),
       };
     }

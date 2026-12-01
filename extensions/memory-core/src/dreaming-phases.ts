@@ -12,6 +12,7 @@ import { normalizeConceptToken } from "./concept-vocabulary.js";
 import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
 import { readRecentDreamDiaryEntries } from "./dreaming-dreams-file.js";
 import {
+  advanceSessionIngestionCheckpoint,
   readSessionIngestionState,
   writeSessionIngestionState,
   type SessionIngestionState,
@@ -555,9 +556,11 @@ async function collectSessionIngestionBatches(params: {
       continue;
     }
     if (scan.fileState) {
-      nextFiles[source.stateKey] = scan.fileState;
+      nextFiles[source.stateKey] = scan.fileState.completedRanges
+        ? advanceSessionIngestionCheckpoint(scan.fileState, scan.fileState.lastContentLine)
+        : scan.fileState;
     }
-    if (scan.status !== "scanned") {
+    if (scan.candidates.length === 0) {
       continue;
     }
     for (const candidate of scan.candidates) {
@@ -565,14 +568,11 @@ async function collectSessionIngestionBatches(params: {
       bucket.push(candidate);
       batchByDay.set(candidate.day, bucket);
     }
-    if (scan.candidates.length > 0) {
-      const previousSeen = nextSeenMessages[source.scope] ?? [];
-      nextSeenMessages[source.scope] = mergeTrackedMessageHashes(
-        previousSeen,
-        scan.candidates.map((candidate) => candidate.hash),
-      );
-      remaining -= scan.candidates.length;
-    }
+    nextSeenMessages[source.scope] = mergeTrackedMessageHashes(
+      nextSeenMessages[source.scope] ?? [],
+      scan.candidates.map((candidate) => candidate.hash),
+    );
+    remaining -= scan.candidates.length;
   }
   const trimmedSeenMessages = trimTrackedSessionScopes(nextSeenMessages);
   const batches: DailyIngestionBatch[] = [];

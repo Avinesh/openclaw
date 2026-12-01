@@ -71,8 +71,38 @@ export type SessionIngestionFileState = {
   lineCount: number;
   /** Consumption cursor within that snapshot; it may trail lineCount. */
   lastContentLine: number;
+  /** Half-open runs staged beyond the cursor, valid only for this witnessed snapshot. */
+  completedRanges?: [number, number][];
   excludedReason?: string;
 };
+
+export function advanceSessionIngestionCheckpoint(
+  file: SessionIngestionFileState,
+  cursor: number,
+  stagedLines: number[] = [],
+): SessionIngestionFileState {
+  const { completedRanges = [], ...snapshot } = file;
+  const ranges: [number, number][] = [];
+  if (cursor < file.lineCount) {
+    const additions = stagedLines.map((line): [number, number] => [line, line + 1]);
+    for (const [start, end] of [...completedRanges, ...additions].sort((a, b) => a[0] - b[0])) {
+      if (end <= cursor) {
+        continue;
+      }
+      const last = ranges.at(-1);
+      if (last && start <= last[1]) {
+        last[1] = Math.max(last[1], end);
+      } else {
+        ranges.push([Math.max(cursor, start), end]);
+      }
+    }
+  }
+  return {
+    ...snapshot,
+    lastContentLine: cursor,
+    ...(ranges.length ? { completedRanges: ranges } : {}),
+  };
+}
 
 export type SessionIngestionState = {
   version: 3;
@@ -163,6 +193,19 @@ export async function readSessionIngestionState(
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
       ...(typeof file.entryIdsHash === "string" && /^[A-Za-z0-9_-]{43}$/u.test(file.entryIdsHash)
         ? { entryIdsHash: file.entryIdsHash }
+        : {}),
+      ...(Array.isArray(file.completedRanges) &&
+      file.completedRanges.every(
+        (range): range is [number, number] =>
+          Array.isArray(range) &&
+          range.length === 2 &&
+          Number.isSafeInteger(range[0]) &&
+          Number.isSafeInteger(range[1]) &&
+          range[0] >= 0 &&
+          range[0] < range[1] &&
+          range[1] <= lineCount,
+      )
+        ? { completedRanges: file.completedRanges }
         : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),

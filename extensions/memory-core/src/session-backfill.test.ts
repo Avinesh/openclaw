@@ -22,10 +22,7 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
 import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
-import {
-  clearMemoryCoreWorkspaceNamespace,
-  SESSION_BACKFILL_REWIND_NAMESPACE,
-} from "./dreaming-state.js";
+import * as dreamingState from "./dreaming-state.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
@@ -115,6 +112,34 @@ describe("runSessionBackfill", () => {
       `[main/sessions/main/restored#L${distinct!.seq}] User: ${turn.content}`,
     );
     expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+  });
+
+  it("retries a failed rewind write without duplicating the corpus line", async () => {
+    const workspaceDir = await createIsolatedWorkspace("rewind-retry-");
+    await seedOwner("retry", "Keep the brass dial with the meter.");
+    const writeEntry = dreamingState.writeMemoryCoreWorkspaceEntry;
+    const writer = vi
+      .spyOn(dreamingState, "writeMemoryCoreWorkspaceEntry")
+      .mockImplementation((params) => {
+        if (params.namespace === dreamingState.SESSION_BACKFILL_REWIND_NAMESPACE) {
+          throw new Error("rewind write failed");
+        }
+        return writeEntry(params);
+      });
+    try {
+      await expect(runBackfill(workspaceDir, { apply: true })).rejects.toThrow(
+        "rewind write failed",
+      );
+    } finally {
+      writer.mockRestore();
+    }
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(1);
+    const corpus = await fs.readFile(
+      path.join(workspaceDir, "memory/.dreams/session-corpus/2026-02-01.txt"),
+      "utf8",
+    );
+    expect(corpus.trimEnd().split("\n")).toHaveLength(1);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
   });
 
   it("does not consume a restored February entry during a March-only apply", async () => {
@@ -659,8 +684,8 @@ describe("runSessionBackfill", () => {
 
     await apply();
     const firstContentHash = hashStagedContent(await readShortTermRecallEntries({ workspaceDir }));
-    await clearMemoryCoreWorkspaceNamespace({
-      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+    await dreamingState.clearMemoryCoreWorkspaceNamespace({
+      namespace: dreamingState.SESSION_BACKFILL_REWIND_NAMESPACE,
       workspaceDir,
     });
 
@@ -698,8 +723,8 @@ describe("runSessionBackfill", () => {
       runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-05-03T12:00:00.000Z") });
     await seedOwner("legacy-mixed", "The preferred shell is zsh", "2026-05-01T10:00:00.000Z");
     await apply();
-    await clearMemoryCoreWorkspaceNamespace({
-      namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+    await dreamingState.clearMemoryCoreWorkspaceNamespace({
+      namespace: dreamingState.SESSION_BACKFILL_REWIND_NAMESPACE,
       workspaceDir,
     });
     await seedOwner("journaled-mixed", "The preferred pager is less", "2026-05-02T10:00:00.000Z");
