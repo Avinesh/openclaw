@@ -435,14 +435,23 @@ async function scanSessionEntryLines(
   const physicalSource = params.source.buildOptions.sessionId
     ? params.source.stateKey
     : path.resolve(params.source.absolutePath);
-  const start = () => ({
+  const start = (): {
+    ids: ReturnType<typeof createHash>;
+    prefixIdsHash: string | undefined;
+    lastSourceLine: number;
+    part: number;
+    seen: Set<string>;
+    candidates: SessionIngestionCandidate[];
+    progressBlockIndex: number | undefined;
+    scannedEndIndex: number;
+  } => ({
     ids: createHash("sha256"),
-    prefixIdsHash: undefined as string | undefined,
+    prefixIdsHash: undefined,
     lastSourceLine: -1,
     part: 0,
     seen: new Set(params.seenMessages[params.source.scope] ?? []),
     candidates: new Array<SessionIngestionCandidate>(),
-    progressBlockIndex: undefined as number | undefined,
+    progressBlockIndex: undefined,
     scannedEndIndex: startIndex,
   });
   let state = start();
