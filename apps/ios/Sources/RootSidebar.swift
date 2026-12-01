@@ -70,10 +70,22 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         HStack(spacing: 8) {
-            let agentID = self.appModel.sidebarAgentID
-            RootSidebarAgentIdentity(agentID: agentID)
-            if let agentID {
-                self.attentionBadges(for: self.model.sessions, targetID: "agent:\(agentID)")
+            if let selectedAgent = self.selectedAgent {
+                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+                self.attentionBadges(for: self.model.sessions, targetID: "agent:\(selectedAgent.id)")
+            } else {
+                HStack(spacing: 9) {
+                    Circle()
+                        .fill(OpenClawSidebarPalette.elevated)
+                        .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
+                        .frame(width: 36, height: 36)
+                        .accessibilityHidden(true)
+                    Text(String(localized: "Agent"))
+                        .font(OpenClawType.subheadSemiBold)
+                        .foregroundStyle(OpenClawSidebarPalette.muted)
+                        .lineLimit(1)
+                }
+                .frame(minHeight: 44, alignment: .leading)
             }
             Spacer(minLength: 0)
             self.headerIconButton(
@@ -85,6 +97,14 @@ struct RootSidebar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    private var selectableAgents: [AgentSummary] {
+        self.appModel.displayAgents
+    }
+
+    private var selectedAgent: AgentSummary? {
+        self.selectableAgents.first(where: { $0.id == self.currentAgentID })
     }
 
     private var newChatButton: some View {
@@ -127,6 +147,16 @@ struct RootSidebar: View {
         .buttonStyle(.plain)
         .foregroundStyle(OpenClawSidebarPalette.text)
         .accessibilityLabel(label)
+    }
+
+    private var currentAgentID: String {
+        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !selected.isEmpty {
+            return selected
+        }
+        // A cold start draws the sidebar before the routing identity restores the default agent.
+        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -722,21 +752,20 @@ private struct RootSidebarAgentIdentity: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let agentID: String?
+    let selectedAgent: AgentSummary
 
     var body: some View {
+        let selectedAgent = self.selectedAgent
         let agents = self.appModel.displayAgents
-        let selectedAgent = agents.first { $0.id == self.agentID }
-        let name = selectedAgent.map(self.displayName(for:))
-        if agents.contains(where: { $0.id != self.agentID }) {
+        if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(
-                    get: { self.agentID ?? "" },
+                    get: { selectedAgent.id },
                     set: { self.appModel.setSelectedAgentId($0) }))
                 {
                     ForEach(agents, id: \.id) { agent in
                         Label {
-                            Text(verbatim: self.displayName(for: agent))
+                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
                                 .font(OpenClawType.subheadSemiBold)
                         } icon: {
                             self.agentMenuAvatarImage(agent)
@@ -750,31 +779,26 @@ private struct RootSidebarAgentIdentity: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                self.agentSelectorLabel(selectedAgent, name: name, showsPicker: true)
+                self.agentSelectorLabel(selectedAgent, showsPicker: true)
             }
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
             .accessibilityLabel(String(localized: "Agent"))
-            .accessibilityValue(name ?? "")
+            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
         } else {
-            self.agentSelectorLabel(selectedAgent, name: name, showsPicker: false)
+            self.agentSelectorLabel(selectedAgent, showsPicker: false)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("RootTabs.Sidebar.AgentIdentity")
         }
     }
 
-    private func displayName(for agent: AgentSummary) -> String {
-        self.appModel.agentIdentityName(for: agent.id) ?? AgentIdentityPresentation.displayName(for: agent)
-    }
-
-    private func agentSelectorLabel(_ agent: AgentSummary?, name: String?, showsPicker: Bool) -> some View {
+    private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
         HStack(spacing: 9) {
             self.agentAvatarBadge(agent, size: 36)
-            Text(verbatim: name ?? String(localized: "Agent"))
+            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
                 .font(OpenClawType.subheadSemiBold)
-                .foregroundStyle(name == nil && !showsPicker ? OpenClawSidebarPalette.muted : OpenClawSidebarPalette
-                    .textStrong)
+                .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)
             if showsPicker {
                 Image(systemName: "chevron.down")
@@ -787,9 +811,9 @@ private struct RootSidebarAgentIdentity: View {
         .contentShape(Rectangle())
     }
 
-    private func agentAvatarBadge(_ agent: AgentSummary?, size: CGFloat) -> some View {
+    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
         ZStack {
-            if let agent, let image = self.appModel.agentAvatarImage(for: agent.id) {
+            if let image = self.appModel.agentAvatarImage(for: agent.id) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -798,10 +822,10 @@ private struct RootSidebarAgentIdentity: View {
                     .fill(OpenClawSidebarPalette.elevated)
                     .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
                 // Initials only once the portrait is known to be missing, so they never flash before it.
-                if let agent, self.appModel.knowsAgentAvatar(for: agent.id) {
+                if self.appModel.knowsAgentAvatar(for: agent.id) {
                     Text(verbatim: AgentIdentityPresentation.badge(
                         avatarText: agent.identity?["emoji"]?.value as? String,
-                        displayName: self.displayName(for: agent)))
+                        displayName: AgentIdentityPresentation.displayName(for: agent)))
                         .font(OpenClawType.caption2Bold)
                         .foregroundStyle(OpenClawSidebarPalette.textStrong)
                         .minimumScaleFactor(0.65)
