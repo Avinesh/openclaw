@@ -17,6 +17,7 @@ import { listBundledSourceOverlayDirs } from "./bundled-source-overlays.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
 import { discoverConfiguredPluginLoadPaths, type PluginCandidate } from "./discovery.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import { prepareIndexedPackEntryAliases } from "./installed-pack-entry-alias.js";
 import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import {
@@ -466,7 +467,6 @@ function toPluginCandidate(
     omitUndefinedFields({
       idHint: record.pluginId,
       effectivePluginId: record.pluginId,
-      legacyRuntimeId: record.legacyRuntimeId,
       source: record.source ?? resolveFallbackPluginSource(record),
       setupSource: record.setupSource || undefined,
       rootDir,
@@ -616,10 +616,11 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
         workspaceDir: params.workspaceDir,
         env,
       });
+      const restorePackAlias = prepareIndexedPackEntryAliases(params.index, env);
       const candidates = params.index.plugins
         .filter((plugin) => params.includeDisabled || plugin.enabled)
         .filter((plugin) => !pluginIdSet || pluginIdSet.has(plugin.pluginId))
-        .map(resolveCandidate);
+        .map((plugin) => restorePackAlias(plugin, resolveCandidate(plugin)));
       return loadPluginManifestRegistryCore({
         registryPath: params.registryPath,
         config: params.config,

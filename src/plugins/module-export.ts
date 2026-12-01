@@ -1,12 +1,9 @@
-import type { PluginManifestRecord } from "./manifest-registry.types.js";
+import { readPackEntryAlias } from "./pack-entry-alias.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
 /** Only discovery can assign the released runtime spelling of this particular pack entry. */
-export function matchesPluginEntryExportId(
-  manifest: Pick<PluginManifestRecord, "id" | "legacyRuntimeId">,
-  exportId: string,
-): boolean {
-  return exportId === manifest.id || exportId === manifest.legacyRuntimeId;
+export function matchesPluginEntryExportId(manifest: { id: string }, exportId: string): boolean {
+  return exportId === manifest.id || exportId === readPackEntryAlias(manifest);
 }
 
 /** Unwraps nested default exports produced by mixed ESM/CJS plugin bundles. */

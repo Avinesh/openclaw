@@ -53,7 +53,6 @@ const InstalledPluginFileSignatureSchema = z.object({
 
 const InstalledPluginIndexRecordSchema = z.object({
   pluginId: z.string(),
-  legacyRuntimeId: z.string().optional().catch(undefined),
   installOwner: z.string().optional(),
   installOwnerAmbiguous: z.literal(true).optional(),
   packageName: z.string().optional(),

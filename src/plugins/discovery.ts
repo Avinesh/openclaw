@@ -47,6 +47,7 @@ import {
   resolvePackageExtensionEntries,
   type PackageManifest,
 } from "./manifest.js";
+import { recordPackEntryAlias } from "./pack-entry-alias.js";
 import {
   derivePackagePluginIdHint,
   resolvePluginPackageEntries,
@@ -479,7 +480,6 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const candidate = {
       idHint: params.idHint,
       ...(params.effectivePluginId ? { effectivePluginId: params.effectivePluginId } : {}),
-      ...(params.legacyRuntimeId ? { legacyRuntimeId: params.legacyRuntimeId } : {}),
       ...(params.diagnosticIdHint && params.diagnosticIdHint !== params.idHint
         ? { diagnosticIdHint: params.diagnosticIdHint }
         : {}),
@@ -510,7 +510,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       params.installOwner,
       params.installOwnerAmbiguous === true,
     );
-    candidates.push(candidate);
+    candidates.push(recordPackEntryAlias(candidate, params.legacyRuntimeId));
     attemptedSources.set(resolved, candidate);
   }
 

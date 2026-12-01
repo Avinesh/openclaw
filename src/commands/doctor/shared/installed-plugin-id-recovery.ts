@@ -16,6 +16,7 @@ import {
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginLegacyIds,
 } from "../../../plugins/official-external-plugin-catalog.js";
+import { readPackEntryAlias } from "../../../plugins/pack-entry-alias.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
 import { migratePluginConfigId } from "../../../plugins/update-config.js";
 
@@ -49,7 +50,7 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
         claimants.set(legacyId, owners);
       }
     }
-    const persisted = snapshot.plugins.some((plugin) => plugin.legacyRuntimeId)
+    const persisted = snapshot.plugins.some((plugin) => readPackEntryAlias(plugin))
       ? await readCurrentInstalledPluginIndex({ env, requireValidIfPresent: true })
       : null;
     const eligibleOwners = new Map<string, InstalledPluginIdOwner>();
@@ -73,7 +74,7 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
       ) {
         continue;
       }
-      const packEntry = plugin.legacyRuntimeId === legacyId;
+      const packEntry = readPackEntryAlias(plugin) === legacyId;
       const installOwner = resolvePluginManifestInstallOwner(plugin);
       const record = records[installOwner ?? plugin.id];
       const installed = snapshot.index.plugins.find(
