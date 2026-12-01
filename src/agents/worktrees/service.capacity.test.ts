@@ -26,8 +26,13 @@ import {
 } from "./capacity.test-support.js";
 import { isWorktreeHydration, isWorktreeAdd, git } from "./git-fixture.test-support.js";
 import { readPendingWorktrees } from "./pending-slots.js";
+import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
-import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
+import {
+  abortWorktreeRemoval,
+  acquireWorktreeRunLease,
+  claimWorktreeRemoval,
+} from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
 
@@ -781,6 +786,83 @@ describe("ManagedWorktreeService capacity", () => {
       );
     },
   );
+
+  it("evicts an older idle checkout on disk shortfall during create and keeps its recovery snapshot", async () => {
+    const oldCheckout = await service.create({
+      repoRoot: repo,
+      name: "old-idle",
+      baseRef: "HEAD",
+    });
+    await fs.writeFile(path.join(oldCheckout.path, "unsaved.txt"), "recover me\n");
+    await updateRegistryWorktree(env, oldCheckout.id, { lastActiveAt: Date.now() - 120_000 });
+    // Simulate a volume with 3 GiB free (below the 4 GiB reserve) that gains space when evicted.
+    const stats = fsSync.statfsSync(root);
+    const evictedPath = oldCheckout.path;
+    availableBytes = 3 * GiB;
+    vi.mocked(fsSync.statfsSync).mockImplementation(() => {
+      const effectiveAvailable = fsSync.existsSync(evictedPath) ? availableBytes : 8 * GiB;
+      return createWorktreeCapacityStatfs(stats, Math.floor(effectiveAvailable / 4096) * 4096);
+    });
+
+    const created = await service.create({
+      repoRoot: repo,
+      name: "needs-space",
+      baseRef: "HEAD",
+    });
+    expect(created.name).toBe("needs-space");
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
+    const evictedRecord = getRegistryWorktree(env, oldCheckout.id);
+    expect(evictedRecord?.removedAt).toEqual(expect.any(Number));
+    expect(evictedRecord?.snapshotRef).toBeTruthy();
+
+    // Evicted checkout remains restorable once disk space is available.
+    availableBytes = 100 * GiB;
+    vi.mocked(fsSync.statfsSync).mockImplementation(() =>
+      createWorktreeCapacityStatfs(stats, Math.floor(availableBytes / 4096) * 4096),
+    );
+    const restored = await service.restore({ id: oldCheckout.id });
+    expect(await fs.readFile(path.join(restored.path, "unsaved.txt"), "utf8")).toBe("recover me\n");
+  });
+
+  it("does not evict a live-leased checkout on disk shortfall during create", async () => {
+    const active = await service.create({
+      repoRoot: repo,
+      name: "active-leased",
+      baseRef: "HEAD",
+    });
+    await updateRegistryWorktree(env, active.id, { lastActiveAt: Date.now() - 120_000 });
+    const lease = await acquireWorktreeRunLease(active.id, { env });
+    try {
+      availableBytes = 3 * GiB;
+      await expect(
+        service.create({ repoRoot: repo, name: "blocked-by-live", baseRef: "HEAD" }),
+      ).rejects.toThrow(/Insufficient disk space/);
+      expect(getRegistryWorktree(env, active.id)?.removedAt).toBeUndefined();
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("evicts idle checkouts during background gc when free disk space drops below volume target", async () => {
+    const oldCheckout = await service.create({
+      repoRoot: repo,
+      name: "gc-disk-victim",
+      baseRef: "HEAD",
+    });
+    await updateRegistryWorktree(env, oldCheckout.id, { lastActiveAt: Date.now() - 120_000 });
+    const stats = fsSync.statfsSync(root);
+    const victimPath = oldCheckout.path;
+    // Fixture volume is 1 TiB (5% floor = 51.2 GiB). Start at 40 GiB free and rise to 60 GiB once removed.
+    vi.mocked(fsSync.statfsSync).mockImplementation(() => {
+      const effectiveAvailable = fsSync.existsSync(victimPath) ? 40 * GiB : 60 * GiB;
+      return createWorktreeCapacityStatfs(stats, Math.floor(effectiveAvailable / 4096) * 4096);
+    });
+
+    const gcResult = await service.gc();
+    expect(gcResult.removed).toContain(oldCheckout.id);
+    expect(gcResult.limitsSatisfied).toBe(true);
+    expect(getRegistryWorktree(env, oldCheckout.id)?.removedAt).toEqual(expect.any(Number));
+  });
 
   it("rejects reuse of a broken Git link without destroying its work", async () => {
     const params = {

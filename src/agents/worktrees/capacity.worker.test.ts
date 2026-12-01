@@ -15,6 +15,7 @@ import { WORKTREE_CREATE_LEASE_SCOPE, WORKTREE_MUTATION_LEASE_SCOPE } from "./ca
 import {
   createWorktreeDiskAdmission,
   WorktreeCapacityContentionError,
+  WorktreeDiskSpaceShortfallError,
   WORKTREE_CAPACITY_RESERVATION_SCOPE,
 } from "./capacity.js";
 import {
@@ -252,3 +253,37 @@ it.each([true, false])(
     expect(f.debts()).toEqual([]);
   },
 );
+
+it("throws typed WorktreeDiskSpaceShortfallError on uncontended disk shortage, not for snapshots", async () => {
+  const f = fixture();
+  useInProcessWorktreeCapacityTransport();
+  const GiB = 1024 ** 3;
+  const stats = fs.statfsSync(f.root);
+  let available = 3 * GiB;
+  vi.spyOn(fs, "statfsSync").mockImplementation(() =>
+    createWorktreeCapacityStatfs(stats, available),
+  );
+  await withWorktreeMutationLease({ env: f.env, id: "shortfall" }, async (guard) => {
+    await expect(reserve(guard, f.root, 64 * 1024 ** 2, false)).rejects.toSatisfy(
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(WorktreeDiskSpaceShortfallError);
+        const shortfallError = error as WorktreeDiskSpaceShortfallError;
+        expect(shortfallError.shortfall).toMatchObject({
+          availableBytes: 3 * GiB,
+          requiredBytes: 4 * GiB + 64 * 1024 ** 2,
+          totalBytes: 1024 ** 4,
+        });
+        return true;
+      },
+    );
+    // Snapshot admission keeps its own 128 MiB reserve and must not trigger recursive eviction.
+    available = 64 * 1024 ** 2;
+    await expect(reserve(guard, f.root, 1024 ** 2, true)).rejects.toSatisfy((error: unknown) => {
+      expect(error).not.toBeInstanceOf(WorktreeDiskSpaceShortfallError);
+      expect(error).not.toBeInstanceOf(WorktreeCapacityContentionError);
+      expect(String(error)).toMatch(/Insufficient disk space/);
+      return true;
+    });
+  });
+  expect(f.debts()).toEqual([]);
+});

@@ -14,9 +14,22 @@ export type WorktreeCapacityRequest = {
   snapshot: boolean;
 };
 
+export type WorktreeDiskSpaceShortfall = {
+  device: string;
+  path: string;
+  availableBytes: number;
+  requiredBytes: number;
+  totalBytes: number | null;
+};
+
 export type WorktreeCapacityResult =
   | { admitted: true }
-  | { admitted: false; message: string; reservationKey?: string };
+  | {
+      admitted: false;
+      message: string;
+      reservationKey?: string;
+      shortfall?: WorktreeDiskSpaceShortfall;
+    };
 
 export type WorktreeCapacityWorkerInput = WorktreeCapacityRequest & {
   leases: readonly OpenClawStateLeaseIdentity[];

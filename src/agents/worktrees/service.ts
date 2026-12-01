@@ -74,7 +74,6 @@ import { abortWorktreeRemoval } from "./run-lease.js";
 import { reconcileListedWorktrees } from "./service-list.js";
 import {
   removeFailedWorktree,
-  createWithWorktreeAllocation,
   reserveOwnedWorktree,
   prepareWorktreeDestination,
   prepareWorktreeRepository,
@@ -205,8 +204,8 @@ export class ManagedWorktreeService {
       withWorktreeRunEnd(this.env, async () => {
         const repository = await prepareWorktreeRepository(params, this.env);
         const outcome = await withWorktreeBasePreparation(repository, async (prepareBase) =>
-          createWithWorktreeAllocation(
-            { ...params, env: this.env },
+          this.capacity.createWithAllocation(
+            params,
             async (guard, publication) =>
               await withWorktreeSources(this.env, async (retainRepository) => {
                 const retainSources = await retainRepository({ ...params, ...guard, repository });
@@ -246,8 +245,8 @@ export class ManagedWorktreeService {
           return await withWorktreeMutationLease(
             { ...params, env: this.env, id: `empty-source:${params.ownerId}` },
             (source) =>
-              createWithWorktreeAllocation(
-                { ...params, ...source, env: this.env },
+              this.capacity.createWithAllocation(
+                { ...params, ...source },
                 async (guard, publication) =>
                   withWorktreeSources(this.env, async (retainRepository) => {
                     const repoRoot = await ensureEmptyWorktreeSource({
@@ -746,25 +745,22 @@ export class ManagedWorktreeService {
   async restore(
     params: { id: string; recoverExactState?: ExactStateRetirement } & WorktreeMutationGuard,
   ): Promise<ManagedWorktreeRecord> {
-    return await withWorktreeRunEnd(this.env, async () => {
-      return await withWorktreeMutationLease({ ...params, env: this.env }, async (guard) => {
-        return await restoreManagedWorktreeSnapshot(
-          { ...params, ...guard },
-          {
-            env: this.env,
-            getConfig: this.getConfig,
-            admitCapacity: (reserve) =>
-              this.capacity.withAllocation(
-                { ...params, ...guard, env: this.env },
-                async (allocation) => {
-                  await this.capacity.admit(allocation);
-                  await reserve(allocation);
-                },
-              ),
-          },
-        );
-      });
-    });
+    const env = this.env;
+    return await withWorktreeRunEnd(env, () =>
+      this.capacity.withDiskSpaceRetry(params, () =>
+        withWorktreeMutationLease({ ...params, env }, (guard) =>
+          restoreManagedWorktreeSnapshot(
+            { ...params, ...guard },
+            {
+              env,
+              getConfig: this.getConfig,
+              admitCapacity: (reserve) =>
+                this.capacity.admitAndReserve({ ...params, ...guard, env }, reserve),
+            },
+          ),
+        ),
+      ),
+    );
   }
 
   async removeIfLossless(id: string, guard: WorktreeMutationGuard = {}): Promise<boolean> {

@@ -55,7 +55,10 @@ function readReservations(payload: Record<string, unknown>): WorktreeVolumeReser
 }
 
 function measureVolumes(demands: readonly { path: string; bytes: number }[]) {
-  const volumes = new Map<number, { path: string; available: number; bytes: number }>();
+  const volumes = new Map<
+    number,
+    { path: string; available: number; total: number | null; bytes: number }
+  >();
   for (const demand of demands) {
     const space = tryReadDiskSpace(demand.path);
     if (!space || space.totalBytes === null) {
@@ -72,6 +75,7 @@ function measureVolumes(demands: readonly { path: string; bytes: number }[]) {
       volumes.set(device, {
         path: space.checkedPath,
         available: space.availableBytes,
+        total: space.totalBytes,
         bytes: demand.bytes,
       });
     }
@@ -172,7 +176,23 @@ function reserveWorktreeCapacityInDatabase(
         }
       }
       const message = `Insufficient disk space near ${volume.path} for ${purpose}: ${formatDiskSpaceBytes(volume.available)} available; approximately ${formatDiskSpaceBytes(required)} required including safety reserve and pending managed worktree writes. Wait for cleanup or free caches, then retry.`;
-      return { admitted: false, message, ...(other ? { reservationKey: other.key } : {}) };
+      const ownRequired = reserve + volume.bytes;
+      const shortfall =
+        !snapshot && Number.isSafeInteger(Math.ceil(ownRequired)) && volume.available < ownRequired
+          ? {
+              device: String(device),
+              path: volume.path,
+              availableBytes: volume.available,
+              requiredBytes: Math.ceil(ownRequired),
+              totalBytes: volume.total,
+            }
+          : undefined;
+      return {
+        admitted: false,
+        message,
+        ...(other ? { reservationKey: other.key } : {}),
+        ...(shortfall ? { shortfall } : {}),
+      };
     }
     reservations.push({ device: String(device), bytes: Math.ceil(volume.bytes), reserve });
   }

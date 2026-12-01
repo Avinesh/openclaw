@@ -16,7 +16,11 @@ import {
   type WorktreeAllocationGuard,
 } from "./allocation.js";
 import type { WorktreeBasePreparation } from "./base-ref.js";
-import { WorktreeCapacityContentionError } from "./capacity.js";
+import {
+  WorktreeCapacityContentionError,
+  WorktreeDiskSpaceShortfallError,
+  type WorktreeDiskSpaceShortfall,
+} from "./capacity.js";
 import {
   hasWorktreeUnknownOutcome,
   WorktreePendingContentionError,
@@ -127,6 +131,10 @@ export async function createWithWorktreeAllocation(
   > & {
     env: NodeJS.ProcessEnv;
     workerAuthority?: WorktreeWorkerAuthority;
+    reclaimDiskSpace?: (
+      shortfall: WorktreeDiskSpaceShortfall,
+      guard: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard">,
+    ) => Promise<boolean>;
   },
   run: (
     guard: WorktreeAllocationGuard,
@@ -138,6 +146,7 @@ export async function createWithWorktreeAllocation(
     ...input,
     waitBudget: input.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS },
   };
+  let diskReclaimAttempts = 0;
   for (;;) {
     const publication: WorktreeCreationPublication = { id: randomUUID() };
     try {
@@ -247,6 +256,17 @@ export async function createWithWorktreeAllocation(
       if (error instanceof WorktreeCapacityContentionError && !publication.record) {
         await waitForWorktreeCapacity(error, params);
         continue;
+      }
+      if (
+        error instanceof WorktreeDiskSpaceShortfallError &&
+        !publication.record &&
+        params.reclaimDiskSpace &&
+        diskReclaimAttempts < 2
+      ) {
+        diskReclaimAttempts += 1;
+        if (await params.reclaimDiskSpace(error.shortfall, params)) {
+          continue;
+        }
       }
       throw error;
     }

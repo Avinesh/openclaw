@@ -371,13 +371,18 @@ See [Configuration reference](/gateway/config-runtime#worktreeroot) for the opti
 
 ## Capacity and eviction
 
-`worktreeMaxCount` sets one limit for live managed worktrees and pending creations across all agents, repositories, and owners sharing the state directory. The default is **4096**. There is no separate per-agent or per-repository count cap. To allow more checkouts on a larger disk, increase it in `openclaw.json`:
+`worktreeMaxCount` sets a global metadata ceiling for live managed worktrees and pending creations across all agents, repositories, and owners sharing the state directory. The default is **4096**. There is no separate per-agent or per-repository count cap. To allow more checkouts on a larger disk, increase it in `openclaw.json`:
 
 ```json5
 {
   worktreeMaxCount: 8192,
 }
 ```
+
+Disk space also triggers automatic eviction deterministically per volume, even while live worktrees are below `worktreeMaxCount`:
+
+- **On create or snapshot restore:** when measured free space on the target volume falls below the required checkout bytes plus the 4 GiB allocation reserve (and no peer reservation is already blocking admission), OpenClaw releases its temporary reservation, evicts oldest idle managed worktrees on that same filesystem device (skipping checkouts active within the last 60 seconds, live leases, and protected checkouts), and retries admission. Eviction stays bounded (at most 8 candidates / 10 seconds per pass) and stops early if consecutive removals reclaim no free blocks (for example on copy-on-write/reflink filesystems).
+- **In background cleanup (`openclaw worktrees gc`):** any volume holding live managed worktrees with less free space than its deterministic target—5% of total volume capacity clamped to `[8 GiB, 64 GiB]`, capped at 25% of small volumes and never below the 4 GiB reserve—triggers ranked eviction (merged, then squash-landed, then oldest idle on that volume) until the free-space floor is restored or no further space can be reclaimed.
 
 The policy is: **squashed/merged first, then by age including unsaved data**. Background cleanup prefers branches merged into the repository's default branch, then branches detected as squash-landed, then idle checkouts ordered from oldest to newest by last use. When a create or restore needs a slot at the cap, it skips that Git ranking and evicts the least recently used idle candidates. If a pass of at most 8 candidates (or about 5 seconds) frees nothing, it fails with the cap error instead of trying the rest. Manual worktrees and moved branches remain capacity candidates. A failed recovery snapshot preserves the checkout, including nested repositories and unreadable contents; recorded retry and preservation receipts also protect it from capacity eviction. Commit or otherwise back up work you need to retain.
 

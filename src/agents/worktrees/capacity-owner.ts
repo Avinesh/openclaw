@@ -7,15 +7,17 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import {
+  createWorktreeDiskEvictor,
+  findPressuredWorktreeVolumes,
+  type WorktreeDiskEvictionGuard,
+  type WorktreeRepositoryInventory,
+} from "./capacity-disk-eviction.js";
 import { WorktreePendingContentionError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
-import type { ManagedWorktreeGcParams } from "./gc-removal.js";
-import type {
-  GitWorktreeOperations,
-  WorktreeEvictionCandidate,
-} from "./git-worktree-operations.js";
+import type { WorktreeEvictionCandidate } from "./git-worktree-operations.js";
 import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
 import {
   readLiveRegistryWorktreeIds,
@@ -25,14 +27,9 @@ import {
 import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { worktreeCleanupProtection } from "./registry-retirement.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
+import { createWithWorktreeAllocation } from "./service-preparation.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-type WorktreeCapacityGuard = Pick<
-  ManagedWorktreeGcParams,
-  "signal" | "commitGuard" | "retryDeferred"
->;
-type RepositoryInventory =
-  GitWorktreeOperations["worktree.eviction-repositories"]["output"][number];
 const DEFAULT_WORKTREE_MAX_COUNT = 4096;
 const log = createSubsystemLogger("agents/worktrees");
 class WorktreeCountContention extends Error {}
@@ -46,9 +43,16 @@ export function createWorktreeCapacityOwner({
   getConfig?: () => OpenClawConfig;
 }) {
   const configuredMaxCount = () => getConfig().worktreeMaxCount ?? DEFAULT_WORKTREE_MAX_COUNT;
+  const currentEnv = () => env ?? process.env;
+  const diskEvictor = createWorktreeDiskEvictor({
+    getEnv: currentEnv,
+    getConfig,
+    prepareRepositories,
+  });
+
   // The creation/restore owner retains source custody through native settlement.
   async function admit(guard: WorktreeAllocationGuard): Promise<void> {
-    const occupied = await readWorktreeSlotCount(env ?? process.env);
+    const occupied = await readWorktreeSlotCount(currentEnv());
     guard.commitGuard();
     const maxCount = configuredMaxCount();
     if (occupied < maxCount) {
@@ -74,10 +78,10 @@ export function createWorktreeCapacityOwner({
     }
   }
 
-  async function makeRoom(guard: WorktreeCapacityGuard): Promise<void> {
+  async function makeRoom(guard: WorktreeDiskEvictionGuard): Promise<void> {
     const maxCount = configuredMaxCount();
     // A pending creator can publish during planning; retain its wait/retry target.
-    const pending = (await readPendingWorktrees(env ?? process.env)).find(
+    const pending = (await readPendingWorktrees(currentEnv())).find(
       ({ state }) => state === "pending",
     );
     const progress = new WorktreeGcProgress();
@@ -93,13 +97,11 @@ export function createWorktreeCapacityOwner({
       // wait for it and retry instead of reporting the cap as exhausted.
       const contended =
         pending ??
-        (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
+        (await readPendingWorktrees(currentEnv())).find(({ state }) => state === "pending");
       if (contended) {
         throw new WorktreePendingContentionError(contended.record.id);
       }
-      const { records: remainingRecords, leases } = await readWorktreeCleanupState(
-        env ?? process.env,
-      );
+      const { records: remainingRecords, leases } = await readWorktreeCleanupState(currentEnv());
       const live = new Set(leases.liveScopes);
       const owners = remainingRecords
         .filter(
@@ -119,14 +121,14 @@ export function createWorktreeCapacityOwner({
   async function enforce(
     maxCount: number,
     progress: WorktreeGcProgress,
-    guard: WorktreeCapacityGuard,
+    guard: WorktreeDiskEvictionGuard,
     ranked: Map<string, WorktreeEvictionCandidate>,
-    repositories: Map<string, RepositoryInventory>,
+    repositories: Map<string, WorktreeRepositoryInventory>,
   ): Promise<{ removed: string[]; attempted: number; more: boolean }> {
     const started = performance.now();
     let attempted = 0;
     let yielded = false;
-    const { leases } = await readWorktreeCleanupState(env ?? process.env);
+    const { leases } = await readWorktreeCleanupState(currentEnv());
     const live = new Set(leases.liveScopes);
     const cached =
       <T>(
@@ -142,10 +144,10 @@ export function createWorktreeCapacityOwner({
         }
         return records.map((record) => cache.get(record.id + worktreeGcRevision(record))!);
       };
-    const records = await readRegistryWorktrees(env ?? process.env, { liveOnly: true });
+    const records = await readRegistryWorktrees(currentEnv(), { liveOnly: true });
     const refresh = async () => {
-      const liveIds = new Set(await readLiveRegistryWorktreeIds(env ?? process.env));
-      return { liveIds, exceeded: (await readWorktreeSlotCount(env ?? process.env)) > maxCount };
+      const liveIds = new Set(await readLiveRegistryWorktreeIds(currentEnv()));
+      return { liveIds, exceeded: (await readWorktreeSlotCount(currentEnv())) > maxCount };
     };
     let state = await refresh();
     if (!state.exceeded) {
@@ -209,23 +211,18 @@ export function createWorktreeCapacityOwner({
       ) {
         break;
       }
-      // Allocation owns checkout and repository dependencies. An external checkout
-      // may keep its source or shared Git metadata inside this candidate.
-      // This is a dependency, not a failed attempt: revisit after a child retires.
       if (blocked(record.id)) {
         continue;
       }
       if (state.liveIds.has(record.id) && progress.start(record.id)) {
         try {
-          // Selection is advisory. The host claims removal atomically against run
-          // admission, then revalidates its claim immediately before worker writes.
           progress.result.eligibleCount += 1;
           attempted += 1;
           const disposition = await withWorktreeMutationLease(
-            { ...guard, env: env ?? process.env, id: record.id },
+            { ...guard, env: currentEnv(), id: record.id },
             (checkout) =>
               evictManagedWorktree({
-                env: env ?? process.env,
+                env: currentEnv(),
                 record,
                 reason: reasons.get(record.id) ?? "idle-age",
                 retryDeferred: guard.retryDeferred,
@@ -257,8 +254,8 @@ export function createWorktreeCapacityOwner({
 
   async function classify(
     records: ManagedWorktreeRecord[],
-    guard: WorktreeCapacityGuard,
-    repositories: ReadonlyMap<string, RepositoryInventory>,
+    guard: WorktreeDiskEvictionGuard,
+    repositories: ReadonlyMap<string, WorktreeRepositoryInventory>,
     checkpoint?: () => Promise<void>,
   ): Promise<Map<string, WorktreeEvictionCandidate>> {
     const ranked = new Map<string, WorktreeEvictionCandidate>();
@@ -299,11 +296,11 @@ export function createWorktreeCapacityOwner({
 
   async function prepareRepositories(
     records: ManagedWorktreeRecord[],
-    guard: WorktreeCapacityGuard,
+    guard: WorktreeDiskEvictionGuard,
     checkpoint?: () => Promise<void>,
-  ): Promise<Map<string, RepositoryInventory>> {
+  ): Promise<Map<string, WorktreeRepositoryInventory>> {
     const roots = [...new Set(records.map((record) => record.repoRoot))];
-    const directories = new Map<string, RepositoryInventory>();
+    const directories = new Map<string, WorktreeRepositoryInventory>();
     for (let offset = 0; offset < roots.length; offset += 8) {
       const repoRoots = roots.slice(offset, offset + 8);
       const results = await runGitWorkerOperation(
@@ -331,39 +328,98 @@ export function createWorktreeCapacityOwner({
     records: ManagedWorktreeRecord[];
     hasLiveLease: (id: string) => boolean;
     progress: WorktreeGcProgress;
-    guard: WorktreeCapacityGuard;
+    guard: WorktreeDiskEvictionGuard;
     checkpoint: () => Promise<void>;
   }): Promise<void> {
     const { records, progress, guard, checkpoint } = params;
     const result = progress.result;
     const maxCount = configuredMaxCount();
-    if ((await readWorktreeSlotCount(env ?? process.env)) <= maxCount) {
+    const liveRecords = records.filter((record) => record.removedAt === undefined);
+    const countExceeded = (await readWorktreeSlotCount(currentEnv())) > maxCount;
+    let pressuredVolumes = findPressuredWorktreeVolumes(liveRecords);
+    if (!countExceeded && pressuredVolumes.size === 0) {
       result.limitsSatisfied = true;
       return;
     }
     // Rank off the allocation lane; foreground creates may proceed between batches.
-    const repositories = await prepareRepositories(
-      records.filter((record) => record.removedAt === undefined),
-      guard,
-      checkpoint,
-    );
+    const repositories = await prepareRepositories(liveRecords, guard, checkpoint);
     const ranked = await classify(
-      records.filter((record) => record.removedAt === undefined && !params.hasLiveLease(record.id)),
+      liveRecords.filter((record) => !params.hasLiveLease(record.id)),
       guard,
       repositories,
       checkpoint,
     );
-    do {
-      const batch = await enforce(maxCount, progress, guard, ranked, repositories);
-      result.removed.push(...batch.removed);
-      for (let count = 0; count < Math.max(1, batch.attempted); count += 1) {
-        await checkpoint();
-      }
-      if (!batch.more) {
-        break;
-      }
-    } while (result.limitsSatisfied === false);
+    if (countExceeded) {
+      do {
+        const batch = await enforce(maxCount, progress, guard, ranked, repositories);
+        result.removed.push(...batch.removed);
+        for (let count = 0; count < Math.max(1, batch.attempted); count += 1) {
+          await checkpoint();
+        }
+        if (!batch.more) {
+          break;
+        }
+      } while (result.limitsSatisfied === false);
+    } else {
+      result.limitsSatisfied = true;
+    }
+    const countSatisfied = result.limitsSatisfied === true;
+    const remainingRecords = await readRegistryWorktrees(currentEnv(), { liveOnly: true });
+    pressuredVolumes = findPressuredWorktreeVolumes(remainingRecords);
+    if (pressuredVolumes.size > 0) {
+      const zeroProgressByDevice = new Map<string, number>();
+      let unresolvedDisk: boolean;
+      do {
+        const batch = await diskEvictor.enforceDiskPressure(
+          pressuredVolumes,
+          progress,
+          guard,
+          ranked,
+          repositories,
+          zeroProgressByDevice,
+        );
+        result.removed.push(...batch.removed);
+        unresolvedDisk = batch.unresolved;
+        for (let count = 0; count < Math.max(1, batch.attempted); count += 1) {
+          await checkpoint();
+        }
+        if (!batch.more) {
+          break;
+        }
+      } while (pressuredVolumes.size > 0);
+      result.limitsSatisfied = countSatisfied && !unresolvedDisk;
+    }
   }
 
-  return { admit, withAllocation, cleanup };
+  async function admitAndReserve(
+    params: Parameters<typeof withWorktreeAllocationLease>[0],
+    reserve: (guard: WorktreeAllocationGuard) => Promise<void>,
+  ): Promise<void> {
+    await withAllocation(params, async (allocation) => {
+      await admit(allocation);
+      await reserve(allocation);
+    });
+  }
+
+  function createWithAllocation(
+    params: Omit<Parameters<typeof createWithWorktreeAllocation>[0], "env" | "reclaimDiskSpace">,
+    run: Parameters<typeof createWithWorktreeAllocation>[1],
+    rollbackPublished: Parameters<typeof createWithWorktreeAllocation>[2],
+  ) {
+    return createWithWorktreeAllocation(
+      { ...params, env: currentEnv(), reclaimDiskSpace: diskEvictor.reclaimDiskSpace },
+      run,
+      rollbackPublished,
+    );
+  }
+
+  return {
+    admit,
+    admitAndReserve,
+    createWithAllocation,
+    withAllocation,
+    reclaimDiskSpace: diskEvictor.reclaimDiskSpace,
+    withDiskSpaceRetry: diskEvictor.withDiskSpaceRetry,
+    cleanup,
+  };
 }

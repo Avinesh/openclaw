@@ -8,7 +8,10 @@ import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import { releaseOpenClawStateLeaseBestEffort } from "../../state/openclaw-state-lease-storage.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import { WORKTREE_CAPACITY_RESERVATION_SCOPE } from "./capacity-contract.js";
+import {
+  WORKTREE_CAPACITY_RESERVATION_SCOPE,
+  type WorktreeDiskSpaceShortfall,
+} from "./capacity-contract.js";
 import { reserveWorktreeCapacity, releaseWorktreeCapacity } from "./capacity-store.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
@@ -16,7 +19,37 @@ import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import type { WorktreeLeaseSet, WorktreeWorkerAuthority } from "./types.js";
 
 export { WORKTREE_CAPACITY_RESERVATION_SCOPE } from "./capacity-contract.js";
+export type { WorktreeDiskSpaceShortfall } from "./capacity-contract.js";
 export const WORKTREE_SETUP_HEADROOM_BYTES = 4 * 1024 ** 3;
+export const WORKTREE_DISK_RESERVE_BYTES = 4 * 1024 ** 3;
+export const WORKTREE_DISK_PRESSURE_MIN_FREE_BYTES = 8 * 1024 ** 3;
+export const WORKTREE_DISK_PRESSURE_MAX_FREE_BYTES = 64 * 1024 ** 3;
+export const WORKTREE_DISK_PRESSURE_FREE_RATIO = 0.05;
+export const WORKTREE_DISK_PRESSURE_MAX_VOLUME_RATIO = 0.25;
+export const WORKTREE_DISK_PRESSURE_MIN_IDLE_MS = 60_000;
+
+/**
+ * Deterministic free-space floor for background worktree cleanup on a volume:
+ * 5% of total volume capacity clamped to [8 GiB, 64 GiB], never exceeding 25% of
+ * small volumes, and always at least the 4 GiB allocation reserve.
+ */
+export function resolveWorktreeDiskPressureTargetBytes(totalBytes: number | null): number {
+  if (totalBytes === null || !Number.isFinite(totalBytes) || totalBytes <= 0) {
+    return WORKTREE_DISK_PRESSURE_MIN_FREE_BYTES;
+  }
+  const proportional = Math.min(
+    WORKTREE_DISK_PRESSURE_MAX_FREE_BYTES,
+    Math.max(
+      WORKTREE_DISK_PRESSURE_MIN_FREE_BYTES,
+      Math.floor(totalBytes * WORKTREE_DISK_PRESSURE_FREE_RATIO),
+    ),
+  );
+  const smallVolumeCap = Math.max(
+    WORKTREE_DISK_RESERVE_BYTES,
+    Math.floor(totalBytes * WORKTREE_DISK_PRESSURE_MAX_VOLUME_RATIO),
+  );
+  return Math.min(proportional, smallVolumeCap);
+}
 
 type CapacityRelease = { context: OpenClawStateWorkerContext; retry: () => Promise<void> };
 const pendingCapacityReleases = new Set<CapacityRelease>();
@@ -52,6 +85,16 @@ export class WorktreeCapacityContentionError extends Error {
   ) {
     super(message);
     this.name = "WorktreeCapacityContentionError";
+  }
+}
+
+export class WorktreeDiskSpaceShortfallError extends Error {
+  constructor(
+    message: string,
+    readonly shortfall: WorktreeDiskSpaceShortfall,
+  ) {
+    super(message);
+    this.name = "WorktreeDiskSpaceShortfallError";
   }
 }
 
@@ -167,9 +210,13 @@ export function createWorktreeDiskAdmission(params: {
       });
       params.assertCurrent();
       if (!result.admitted) {
-        throw result.reservationKey
-          ? new WorktreeCapacityContentionError(result.message, result.reservationKey)
-          : new Error(result.message);
+        if (result.reservationKey) {
+          throw new WorktreeCapacityContentionError(result.message, result.reservationKey);
+        }
+        if (result.shortfall) {
+          throw new WorktreeDiskSpaceShortfallError(result.message, result.shortfall);
+        }
+        throw new Error(result.message);
       }
     },
     release,
