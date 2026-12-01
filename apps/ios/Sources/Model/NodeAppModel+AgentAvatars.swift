@@ -76,6 +76,14 @@ extension NodeAppModel {
         return memo
     }
 
+    /// Display only: a saved selection can arrive before either roster, even on a connected socket.
+    var sidebarAgentID: String? {
+        let id = self.selectedAgentId?.trimmedNonEmpty ?? self.gatewayDefaultAgentId?.trimmedNonEmpty
+            ?? self.cachedAgentIdentities.defaultAgentID
+        guard self.gatewayAgents.isEmpty || self.displayAgents.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
     /// Selectable agents to draw: the live roster, or the last known one until `agents.list` answers.
     var displayAgents: [AgentSummary] {
         guard self.gatewayAgents.isEmpty else { return self.gatewayAgents.filter(\.isSelectableAgent) }

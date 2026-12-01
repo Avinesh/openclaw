@@ -600,6 +600,24 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
     }
 
+    func testSidebarKeepsAgentHeaderBeforeFirstConnection() throws {
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            screenshotMode: false,
+            initialSidebarVisible: true,
+            additionalArguments: [
+                "-onboarding.completed", "YES", "-onboarding.quickSetupDismissed", "YES",
+                "-gateway.preferredStableID", "sidebar-offline",
+                "-AppleLanguages", "(en)",
+            ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Search"].waitForExistence(timeout: 5))
+        let identity = app.descendants(matching: .any)["RootTabs.Sidebar.AgentIdentity"].firstMatch
+        XCTAssertTrue(identity.exists, "A drawer without a known agent still has an identity header")
+        XCTAssertEqual(identity.label, "Agent")
+        XCTAssertFalse(app.buttons["RootTabs.Sidebar.AgentSelector"].exists)
+    }
+
     func testSidebarAgentSelectorShowsAllAgentsAndKeepsFooterVisible() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         self.launchApp(for: ScreenshotTarget(
