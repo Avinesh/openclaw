@@ -39,6 +39,7 @@ import {
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
+import { createLegacyProgressReader } from "./session-ingestion-legacy.js";
 import {
   appendSessionCorpusLines,
   mergeTrackedMessageHashes,
@@ -538,6 +539,7 @@ async function collectSessionIngestionBatches(params: {
 
   let remaining = SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP;
   const perFileCap = resolveSessionIngestionFileCap(sortedSources.length);
+  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir);
   for (const source of sortedSources) {
     if (remaining <= 0) {
       break;
@@ -546,6 +548,7 @@ async function collectSessionIngestionBatches(params: {
     const scan = await scanSessionIngestionSource({
       source,
       previous: params.state.files[source.stateKey],
+      readLegacyProgress,
       seenMessages: nextSeenMessages,
       timezone: params.timezone,
       maxCandidates: fileCap,
@@ -553,12 +556,8 @@ async function collectSessionIngestionBatches(params: {
     });
     if (scan.status === "absent") {
       delete nextFiles[source.stateKey];
-      continue;
-    }
-    if (scan.fileState) {
-      nextFiles[source.stateKey] = scan.fileState.completedRanges
-        ? advanceSessionIngestionCheckpoint(scan.fileState, scan.fileState.lastContentLine)
-        : scan.fileState;
+    } else if (scan.fileState) {
+      nextFiles[source.stateKey] = advanceSessionIngestionCheckpoint(scan.fileState);
     }
     if (scan.candidates.length === 0) {
       continue;

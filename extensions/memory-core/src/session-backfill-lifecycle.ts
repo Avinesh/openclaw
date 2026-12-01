@@ -82,6 +82,36 @@ function isSessionBackfillRewindBatch(
   return value.version === 1 && "candidates" in value && Array.isArray(value.candidates);
 }
 
+/** A release reservation identifies a position to check, never a successful append. */
+export async function readSessionBackfillReservations(workspaceDir: string) {
+  const entries = await readMemoryCoreWorkspaceEntries<
+    SessionBackfillRewindBatch | SessionBackfillBaseline
+  >({
+    workspaceDir,
+    namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+  });
+  const reservations = new Set<string>();
+  const baselines = new Set<string>();
+  for (const { key, value } of entries) {
+    if (isSessionBackfillRewindBatch(value)) {
+      for (const candidate of value.candidates.filter(isSessionBackfillRewindCandidate)) {
+        reservations.add(reservationKey(candidate));
+      }
+    } else if (key === SESSION_BACKFILL_BASELINE_KEY_PREFIX + value.agentId && value.complete) {
+      baselines.add(value.agentId);
+    }
+  }
+  return {
+    reserved: (candidate: SessionBackfillRewindCandidate) =>
+      reservations.has(reservationKey(candidate)),
+    hasBaseline: (agentId: string) => baselines.has(agentId),
+  };
+}
+
+function reservationKey({ stateKey, scope, contentIndex, hash }: SessionBackfillRewindCandidate) {
+  return JSON.stringify([stateKey, scope, contentIndex, hash]);
+}
+
 export async function rewindSessionBackfillIngestionState(params: {
   workspaceDir: string;
   agentId: string;
@@ -114,18 +144,14 @@ export async function rewindSessionBackfillIngestionState(params: {
 
   const state = await readSessionIngestionState(params.workspaceDir);
   const removedHashesByScope = new Map<string, Set<string>>();
-  const rewindLineByStateKey = new Map<string, number>();
+  const positionsByStateKey = new Map<string, Set<number>>();
   for (const candidate of candidates) {
     const hashes = removedHashesByScope.get(candidate.scope) ?? new Set<string>();
     hashes.add(candidate.hash);
     removedHashesByScope.set(candidate.scope, hashes);
-    rewindLineByStateKey.set(
-      candidate.stateKey,
-      Math.min(
-        rewindLineByStateKey.get(candidate.stateKey) ?? candidate.contentIndex,
-        candidate.contentIndex,
-      ),
-    );
+    const positions = positionsByStateKey.get(candidate.stateKey) ?? new Set<number>();
+    positions.add(candidate.contentIndex);
+    positionsByStateKey.set(candidate.stateKey, positions);
   }
 
   const seenMessages = { ...state.seenMessages };
@@ -140,15 +166,40 @@ export async function rewindSessionBackfillIngestionState(params: {
   const files = { ...state.files };
   // Rollback intentionally reopens only the journaled backfill range. Every
   // non-backfill hash stays tracked, so later live-ingestion work remains skipped.
-  for (const [stateKey, lastContentLine] of rewindLineByStateKey) {
+  for (const [stateKey, positions] of positionsByStateKey) {
     const current = files[stateKey];
-    if (current) {
-      const { completedRanges: _backfillRanges, ...snapshot } = current;
-      files[stateKey] = {
-        ...snapshot,
-        lastContentLine: Math.min(current.lastContentLine, lastContentLine),
-      };
+    if (!current) {
+      continue;
     }
+    const owned = [...positions].toSorted((a, b) => a - b);
+    const { completedRanges = [], ...snapshot } = current;
+    const cursor = Math.min(owned[0]!, current.lastContentLine);
+    const keep: [number, number][] = [];
+    if (current.legacyUncertainContentIndexes) {
+      // Imported live positions have no modern seen hash. Subtract only what rollback owns.
+      let i = 0;
+      for (const [start, end] of [[cursor, current.lastContentLine] as const, ...completedRanges]) {
+        let next = start;
+        while (i < owned.length && owned[i]! < end) {
+          const line = owned[i++]!;
+          if (line < next) {
+            continue;
+          }
+          if (next < line) {
+            keep.push([next, line]);
+          }
+          next = line + 1;
+        }
+        if (next < end) {
+          keep.push([next, end]);
+        }
+      }
+    }
+    files[stateKey] = {
+      ...snapshot,
+      lastContentLine: cursor,
+      ...(keep.length ? { completedRanges: keep } : {}),
+    };
   }
   await writeSessionIngestionState(params.workspaceDir, { ...state, files, seenMessages });
   await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);

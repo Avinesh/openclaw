@@ -73,14 +73,19 @@ export type SessionIngestionFileState = {
   lastContentLine: number;
   /** Half-open runs staged beyond the cursor, valid only for this witnessed snapshot. */
   completedRanges?: [number, number][];
+  /** Release progress is positional only. Listed indexes are held, not attributed to an ID. */
+  legacyUncertainContentIndexes?: number[];
   excludedReason?: string;
 };
 
 export function advanceSessionIngestionCheckpoint(
   file: SessionIngestionFileState,
-  cursor: number,
+  cursor = file.lastContentLine,
   stagedLines: number[] = [],
 ): SessionIngestionFileState {
+  if (cursor === file.lastContentLine && !stagedLines.length && !file.completedRanges) {
+    return file;
+  }
   const { completedRanges = [], ...snapshot } = file;
   const ranges: [number, number][] = [];
   if (cursor < file.lineCount) {
@@ -206,6 +211,12 @@ export async function readSessionIngestionState(
           range[1] <= lineCount,
       )
         ? { completedRanges: file.completedRanges }
+        : {}),
+      ...(Array.isArray(file.legacyUncertainContentIndexes) &&
+      file.legacyUncertainContentIndexes.every(
+        (index): index is number => Number.isSafeInteger(index) && index >= 0 && index < lineCount,
+      )
+        ? { legacyUncertainContentIndexes: file.legacyUncertainContentIndexes }
         : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),

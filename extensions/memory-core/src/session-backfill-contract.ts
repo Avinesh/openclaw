@@ -21,6 +21,11 @@ export type SessionBackfillResult = {
   stagedEntries: number;
   writtenDiaryEntries: number;
   replacedDiaryEntries: number;
+  legacyProgress?: {
+    source: string;
+    status: "positions-only" | "snapshot-changed";
+    uncertainContentIndexes?: number[];
+  }[];
   batchCount?: number;
   batches?: SessionBackfillBatchProgress[];
   rollback?: {

@@ -31,8 +31,8 @@ function aggregateSessionBackfillBatches(
   executions: SessionBackfillExecution[],
   topCandidateLimit: number,
 ): SessionBackfillResult {
-  const first = executions[0]?.result;
-  if (!first) {
+  const last = executions.at(-1)?.result;
+  if (!last) {
     throw new Error("Memory session-backfill completed without executing a batch.");
   }
   const days = new Map<string, SessionBackfillResult["days"][number]>();
@@ -53,7 +53,7 @@ function aggregateSessionBackfillBatches(
     field: "candidateCount" | "stagedEntries" | "writtenDiaryEntries" | "replacedDiaryEntries",
   ) => executions.reduce((sum, { result }) => sum + result[field], 0);
   return {
-    ...first,
+    ...last,
     days: [...days.values()].toSorted((a, b) => a.day.localeCompare(b.day)),
     candidateCount: total("candidateCount"),
     stagedEntries: total("stagedEntries"),

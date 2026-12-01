@@ -119,6 +119,7 @@ function gatewayResult(
   return {
     days: result.days.length,
     candidates: result.candidateCount,
+    ...(result.legacyProgress ? { legacyProgress: result.legacyProgress } : {}),
     perDay: result.days.map((day) => ({
       day: day.day,
       candidateCount: day.candidateCount,

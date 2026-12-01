@@ -609,9 +609,24 @@ cleared.
 When the same transcript entry is pending in SQLite and a retained archive in
 the same backfill, it is staged once. Matching uses the entry ID, not just text
 or time. A copy first seen in a later apply can still produce a duplicate.
-Old checkpoints do not identify the entries they consumed. Their first backfill
-can replay previously staged messages, even a whole unchanged source. Repeating
-the same date range skips entries marked complete in the source checkpoint, even
+On upgrade, backfill carries forward the old cursor only if the released export
+checksum matches the whole snapshot or its original prefix. Beyond that cursor,
+a matching source citation in the daily corpus and a released receipt preserve
+staged positions, even after their hashes leave the recent-message cache. A
+rollback reservation alone does not prove a corpus append.
+
+Release checkpoints did not record entry IDs. `legacyProgress` reports these checkpoints
+as `positions-only`: a replacement with identical exported text, line numbers,
+timestamps and provenance cannot be distinguished from the original. If an old
+hash can name two turns, their zero-based exported content indexes are listed in
+`uncertainContentIndexes`. Backfill holds these positions and their matching
+copies rather than assigning the old receipt to either ID. Other eligible turns
+can still proceed. If the original snapshot
+cannot be verified, `snapshot-changed` means that source is held. Compare the
+transcript and corpus with a pre-upgrade backup before deciding what to recover;
+repeating apply does not resolve missing identity evidence.
+
+Repeating the same date range skips entries marked complete in the source checkpoint, even
 after they leave the recent-message cache. An earlier entry outside the range
 remains eligible. Older versions do not read this range information and can replay
 entries after a downgrade.

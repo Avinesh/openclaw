@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createLegacyProgressReader } from "./session-ingestion-legacy.js";
 import {
   foreignSessionIngestionSource,
   scanSessionIngestionSource,
@@ -47,6 +48,7 @@ async function createArchive() {
       source,
       seenMessages: {},
       verifyContent: true,
+      readLegacyProgress: createLegacyProgressReader(dir),
       classifyDay: () => "include",
       ...options,
     });
@@ -91,6 +93,27 @@ describe("session ingestion", () => {
     expect(second.candidates.map((candidate) => candidate.snippet)).toEqual([
       "User: Bravo durable note.",
     ]);
+  });
+
+  it("carries a release cursor over a verified prefix, not a changed prefix or a matching new turn", async () => {
+    const { archiveFile, scan } = await createArchive();
+    const text = "Keep the pressure readings.";
+    await fs.writeFile(archiveFile, recordLine("original", text));
+    const { entryIdsHash: _ids, ...released } = checkpoint(await scan());
+    // The release couldn't distinguish a replacement at the old position, but it never consumed the append.
+    await fs.writeFile(archiveFile, recordLine("replacement", text) + recordLine("append", text));
+    const migrated = await scan({ previous: released });
+    expect(migrated.candidates.map(({ lineNumber }) => lineNumber)).toEqual([2]);
+    expect(migrated.fileState?.legacyUncertainContentIndexes).toEqual([]);
+    await fs.writeFile(
+      archiveFile,
+      recordLine("replacement", "Different pressure reading.") + recordLine("append", text),
+    );
+    expect(await scan({ previous: released })).toMatchObject({
+      status: "snapshot-changed",
+      candidates: [],
+      fileState: released,
+    });
   });
 
   it("resumes an append after consuming one snapshot line", async () => {

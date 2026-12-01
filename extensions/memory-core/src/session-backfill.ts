@@ -32,6 +32,7 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
+import { createLegacyProgressReader } from "./session-ingestion-legacy.js";
 import {
   SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP,
   SESSION_INGESTION_SCORE,
@@ -78,6 +79,7 @@ type SessionBackfillScan = {
   // Priority follows timestamps; the durable consumption cursor follows transcript order.
   byTime: Map<string, SessionIngestionCandidate>;
   byLine: Map<string, number>;
+  uncertainHashes: string[];
 };
 
 type SessionBackfillDrain = { scans?: Map<string, SessionBackfillScan> };
@@ -153,6 +155,7 @@ function compareSessionBackfillCandidates(
 }
 
 async function collectSessionBackfillCandidates(params: {
+  workspaceDir: string;
   sources: SessionIngestionSource[];
   files: Record<string, SessionIngestionFileState>;
   seenMessages: Record<string, string[]>;
@@ -163,6 +166,9 @@ async function collectSessionBackfillCandidates(params: {
 }) {
   const candidates = new Map<string, SessionIngestionCandidate>();
   const scans = new Map<string, SessionBackfillScan>();
+  const readLegacyProgress = createLegacyProgressReader(params.workspaceDir);
+  const held = new Set<string>();
+  const legacyProgress: NonNullable<SessionBackfillResult["legacyProgress"]> = [];
   const perFileCap = resolveSessionIngestionFileCap(params.sources.length);
 
   for (const source of params.sources) {
@@ -178,7 +184,9 @@ async function collectSessionBackfillCandidates(params: {
       pending.fileState.entryIdsHash !== checkpoint.entryIdsHash ||
       pending.fileState.lastContentLine !== checkpoint.lastContentLine ||
       JSON.stringify(pending.fileState.completedRanges) !==
-        JSON.stringify(checkpoint.completedRanges)
+        JSON.stringify(checkpoint.completedRanges) ||
+      JSON.stringify(pending.fileState.legacyUncertainContentIndexes) !==
+        JSON.stringify(checkpoint.legacyUncertainContentIndexes)
     ) {
       const scan = await scanSessionIngestionSource({
         source,
@@ -186,6 +194,7 @@ async function collectSessionBackfillCandidates(params: {
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
+        readLegacyProgress,
         classifyDay: (day) =>
           (params.from === undefined || day >= params.from) &&
           (params.to === undefined || day <= params.to)
@@ -196,7 +205,17 @@ async function collectSessionBackfillCandidates(params: {
         acceptProvenance: (provenance) =>
           provenance.originClass === "owner" || provenance.originClass === "agent",
       });
+      if (scan.status === "snapshot-changed") {
+        legacyProgress.push({ source: source.stateKey, status: "snapshot-changed" });
+      } else if (scan.fileState?.legacyUncertainContentIndexes && scan.status !== "scanned") {
+        legacyProgress.push(
+          legacyPositionReport(source.stateKey, scan.fileState.legacyUncertainContentIndexes),
+        );
+      }
       if (scan.status !== "scanned" || !scan.fileState) {
+        for (const hash of scan.uncertainHashes ?? []) {
+          held.add(hash);
+        }
         continue;
       }
       const byLine = new Map(
@@ -208,6 +227,7 @@ async function collectSessionBackfillCandidates(params: {
         fileState: scan.fileState,
         endIndex: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
         byLine,
+        uncertainHashes: scan.uncertainHashes ?? [],
         byTime: new Map(
           scan.candidates
             .toSorted(compareSessionBackfillCandidates)
@@ -215,7 +235,37 @@ async function collectSessionBackfillCandidates(params: {
         ),
       };
     }
+    for (const hash of pending.uncertainHashes) {
+      held.add(hash);
+    }
     scans.set(sourceKey, pending);
+  }
+  for (const pending of scans.values()) {
+    if (held.size) {
+      const copies: number[] = [];
+      for (const [hash, index] of pending.byLine) {
+        if (held.has(hash)) {
+          copies.push(index);
+          pending.uncertainHashes.push(hash);
+          pending.byLine.delete(hash);
+          pending.byTime.delete(hash);
+        }
+      }
+      if (copies.length) {
+        pending.fileState = {
+          ...pending.fileState,
+          legacyUncertainContentIndexes: [
+            ...(pending.fileState.legacyUncertainContentIndexes ?? []),
+            ...copies,
+          ].toSorted((a, b) => a - b),
+        };
+      }
+    }
+    if (pending.fileState.legacyUncertainContentIndexes) {
+      legacyProgress.push(
+        legacyPositionReport(pending.stateKey, pending.fileState.legacyUncertainContentIndexes),
+      );
+    }
     let count = 0;
     for (const candidate of pending.byTime.values()) {
       if (!candidates.has(candidate.hash)) {
@@ -238,7 +288,15 @@ async function collectSessionBackfillCandidates(params: {
   if (params.drain) {
     params.drain.scans = scans;
   }
-  return { byDay, scans };
+  return { byDay, scans, legacyProgress };
+}
+
+function legacyPositionReport(source: string, uncertainContentIndexes: number[]) {
+  return {
+    source,
+    status: "positions-only" as const,
+    ...(uncertainContentIndexes.length ? { uncertainContentIndexes } : {}),
+  };
 }
 
 function summarizeDay(day: string, candidates: SessionIngestionCandidate[]): SessionBackfillDay {
@@ -469,6 +527,7 @@ async function executeSessionBackfillBatchCore(
     admissionPolicy: resolveAdmissionPolicy(params.pluginConfig),
   });
   const collected = await collectSessionBackfillCandidates({
+    workspaceDir,
     sources,
     files: state.files,
     seenMessages: state.seenMessages,
@@ -571,6 +630,7 @@ async function executeSessionBackfillBatchCore(
       agentId: params.agentId,
       workspaceDir,
       applied: Boolean(params.apply),
+      ...(collected.legacyProgress.length ? { legacyProgress: collected.legacyProgress } : {}),
       rem: Boolean(params.rem),
       days,
       candidateCount,

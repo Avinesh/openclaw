@@ -15,6 +15,7 @@ import { resolveOpenClawAgentSqlitePath } from "openclaw/plugin-sdk/sqlite-runti
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { assert, expect, it } from "vitest";
+import { createLegacyProgressReader } from "../session-ingestion-legacy.js";
 import {
   scanSessionIngestionSource,
   sessionIngestionSourceFromCorpus,
@@ -140,6 +141,7 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
       source,
       previous,
       seenMessages: {},
+      readLegacyProgress: createLegacyProgressReader(fixture.paths.workspace),
       timezone: "UTC",
       maxCandidates: 6,
       classifyDay: () => "include",

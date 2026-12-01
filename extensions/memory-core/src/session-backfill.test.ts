@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -18,6 +19,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
@@ -28,6 +30,7 @@ import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import {
   markSessionBackfillRewindBaseline,
+  recordSessionBackfillRewindBatch,
   resetSessionBackfillIngestionState,
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
@@ -141,6 +144,96 @@ describe("runSessionBackfill", () => {
     expect(corpus.trimEnd().split("\n")).toHaveLength(1);
     expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
   });
+
+  it.each([false, true])(
+    "imports released positional progress without guessing colliding IDs (collision=%s)",
+    async (collision) => {
+      const workspaceDir = await createIsolatedWorkspace("release-checkpoint-");
+      const jan = ownerMessage("Keep the January reading.", "2026-01-01T10:00:00Z");
+      const feb = ownerMessage("Keep the February reading.");
+      const retry = ownerMessage("Retry the reserved reading.");
+      const live = ownerMessage("Keep the live reading.");
+      const session = await seedCanonicalTranscript("s", [
+        jan,
+        feb,
+        ...(collision ? [feb] : []),
+        retry,
+        live,
+      ]);
+      const key = "main:sessions/main/s";
+      const releasedHash = (turn: typeof feb) =>
+        createHash("sha1")
+          .update(`${key}\nts:${Date.parse(turn.timestamp)}\nUser: ${turn.content}`)
+          .digest("hex");
+      const rows = await readVisibleSessionTranscriptMessageEntries(session);
+      const summary = await streamSessionEntry("", { ...session, sessionKind: "interactive" });
+      if (!summary) {
+        throw new Error("Expected a canonical transcript");
+      }
+      // Released state: the February append survived cache eviction; the retry was only reserved.
+      await writeSessionIngestionState(workspaceDir, {
+        version: 3,
+        seenMessages: { [key]: [releasedHash(live)] },
+        files: {
+          [key]: {
+            mtimeMs: summary.mtimeMs,
+            size: summary.size,
+            contentHash: summary.hash,
+            lineCount: rows.length,
+            lastContentLine: 0,
+          },
+        },
+      });
+      const reserved = [feb, retry].map((turn, i) => ({
+        stateKey: key,
+        scope: key,
+        contentIndex: i === 0 ? 1 : rows.length - 2,
+        hash: releasedHash(turn),
+      }));
+      await recordSessionBackfillRewindBatch({ workspaceDir, candidates: reserved });
+      const dir = path.join(workspaceDir, "memory/.dreams/session-corpus");
+      await fs.mkdir(dir, { recursive: true });
+      const corpus = path.join(dir, "2026-02-01.txt");
+      const cite = (seq: number, content: string) =>
+        `[main/sessions/main/s#L${seq}] User: ${content}\n`;
+      const before = cite(rows[1]!.seq, feb.content) + cite(rows.at(-1)!.seq, live.content);
+      await fs.writeFile(corpus, before);
+      const apply = (from?: string) => runBackfill(workspaceDir, { apply: true, from });
+      const first = await apply("2026-02-01");
+      expect(first.candidateCount).toBe(1);
+      expect(await fs.readFile(corpus, "utf8")).toBe(
+        before + cite(rows.at(-2)!.seq, retry.content),
+      );
+      expect(first.legacyProgress).toEqual([
+        {
+          source: key,
+          status: "positions-only",
+          ...(collision ? { uncertainContentIndexes: [1, 2] } : {}),
+        },
+      ]);
+      expect((await apply("2026-02-01")).legacyProgress).toEqual(first.legacyProgress);
+      expect((await apply()).candidateCount).toBe(1);
+      expect((await apply()).candidateCount).toBe(0);
+      if (collision) {
+        const archive = path.join(
+          resolveSessionTranscriptsDirForAgent("main"),
+          "s.jsonl.deleted.2026-03-01T12-00-00.000Z",
+        );
+        const events = (await readSessionTranscriptEvents(session)).filter((event) => {
+          const record = asOptionalRecord(event);
+          return record?.type !== "message" || record.id === rows[1]!.entryId;
+        });
+        await fs.writeFile(archive, events.map((event) => JSON.stringify(event)).join("\n") + "\n");
+        expect((await apply()).candidateCount).toBe(0);
+      }
+      await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
+      await runBackfill(workspaceDir, { rollback: true });
+      const reopened = await runBackfill(workspaceDir);
+      expect(reopened.days.flatMap(({ topCandidates }) => topCandidates)).toEqual(
+        [jan, ...(collision ? [] : [feb]), retry].map(({ content }) => "User: " + content),
+      );
+    },
+  );
 
   it("does not consume a restored February entry during a March-only apply", async () => {
     const workspaceDir = await createIsolatedWorkspace("restored-range-");

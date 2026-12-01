@@ -97,6 +97,26 @@ export function printSessionBackfillResult(
       `batches=${result.batchCount ?? 1} days=${result.days.length} candidates=${result.candidateCount} staged=${result.stagedEntries}`,
     ),
   ];
+  if (result.legacyProgress?.length) {
+    lines.push(
+      warn(
+        "Release checkpoints record positions, not historical entry IDs. Use --json for source details.",
+      ),
+    );
+    for (const progress of result.legacyProgress) {
+      if (progress.status === "snapshot-changed") {
+        lines.push(
+          warn(terminalText`${progress.source}: release snapshot changed; source held for review.`),
+        );
+      } else if (progress.uncertainContentIndexes) {
+        lines.push(
+          warn(
+            terminalText`${progress.source}: ${progress.uncertainContentIndexes.length} uncertain positions held for review.`,
+          ),
+        );
+      }
+    }
+  }
   for (const batch of result.batches ?? []) {
     lines.push(
       muted(
