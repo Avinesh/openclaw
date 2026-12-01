@@ -431,6 +431,7 @@ final class SidebarStartupPinsTests: XCTestCase {
     private func exerciseDrawer(scheme: ColorScheme) async throws {
         let theme = scheme == .dark ? "dark" : "light"
         let app = NodeAppModel()
+        app.connectedGatewayID = UUID().uuidString
         let controller = GatewayConnectionController(appModel: app, startDiscovery: false)
         let model = RootSidebarModel()
         func row(_ name: String, updated: Double) -> OpenClawChatSessionEntry {
@@ -477,7 +478,9 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
 
         await Task.yield()
-        XCTAssertNotNil(try Self.labels(in: image())["Atlas"], "Cached conversations remain reachable offline")
+        let offlineLabels = try Self.labels(in: image())
+        XCTAssertNotNil(offlineLabels["Atlas"], "Cached conversations remain reachable offline")
+        _ = try XCTUnwrap(offlineLabels["Agent"], "The drawer must identify the agent slot before its first roster")
         app.apply(.attemptStarted, to: .operator, route: nil)
         await Task.yield()
         let opening = image()
