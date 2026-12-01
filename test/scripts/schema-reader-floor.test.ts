@@ -37,6 +37,7 @@ function evaluate(
     bump?: number;
     postgresSteps?: PostgresStep[];
     compatibility?: Sides[SchemaFamily]["compatibility"];
+    changedPostgresCatalogFiles?: string[];
   } = {},
   changedGuardFiles: string[] = [],
 ) {
@@ -52,7 +53,12 @@ function evaluate(
     compatibility: change.compatibility ?? before.compatibility,
     postgresSteps: change.postgresSteps ?? [],
   };
-  return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
+  return evaluateSchemaReaderFloor({
+    base,
+    head,
+    changedGuardFiles,
+    changedPostgresCatalogFiles: change.changedPostgresCatalogFiles ?? [],
+  });
 }
 
 it("passes current main", () => {
@@ -161,4 +167,12 @@ it("fails a declared PostgreSQL floor above the base version", () => {
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");
+});
+
+it("fails a PostgreSQL catalog change without a version bump", () => {
+  const file = "src/state/postgres-schema.generated/agent.postgres.sql";
+  const [message, ...rest] = evaluate("agent", { changedPostgresCatalogFiles: [file] });
+  expect(rest).toEqual([]);
+  expect(message).toContain(`\`${file}\``);
+  expect(message).toContain("a maintainer lands this PR by hand");
 });
