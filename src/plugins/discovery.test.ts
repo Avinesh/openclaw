@@ -284,22 +284,31 @@ describe("discoverOpenClawPlugins", () => {
   it("rejects pack entries whose basenames collide on the same derived id", () => {
     packageFixture(
       "pack",
-      {
-        extensions: ["./src/a/index.ts", "./src/b/index.ts"],
-        runtimeExtensions: ["./dist/a.js", "./dist/b.js"],
-      },
-      ["dist/a.js", "dist/b.js"],
+      { extensions: ["./src/a/index.ts", "./src/b/index.ts"] },
+      ["src/a/index.ts", "src/b/index.ts", "dist/a/index.js", "dist/b/index.js"],
       true,
     );
 
     const discovery = discover();
     // Neither colliding entry may silently win the shared id.
-    expect(discovery.candidates).toHaveLength(0);
+    expect(discovery.candidates.filter((c) => c.idHint === "pack/index")).toHaveLength(0);
     const collision = discovery.diagnostics.find((diag) =>
       diag.message.includes('collide on derived id "pack/index"'),
     );
     expect(collision?.level).toBe("error");
-    expect(collision?.message).toContain("./src/a/index.ts, ./src/b/index.ts");
+  });
+
+  it("keeps distinct released IDs when two declarations would both become pack/index", () => {
+    packageFixture(
+      "pack",
+      {
+        extensions: ["./a/index.ts", "./b/index.ts"],
+        runtimeExtensions: ["./dist/a.js", "./dist/b.js"],
+      },
+      ["dist/a.js", "dist/b.js"],
+      true,
+    );
+    expectCandidateOrder(discover().candidates, ["pack/a", "pack/b"]);
   });
 
   it("allows linked local install records to point at TypeScript source entries", () => {

@@ -46,6 +46,8 @@ export type PluginThemeArtwork = {
 };
 
 export type PluginManifestRecord = PluginManifestRecordStatic & {
+  /** Host-derived former identity of this same multi-entry package module. */
+  legacyRuntimeId?: string;
   /** Validated palettes and artwork captured by the immutable metadata generation. */
   themeDefinitions?: Array<{
     id: string;

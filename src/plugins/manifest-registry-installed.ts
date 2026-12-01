@@ -466,6 +466,7 @@ function toPluginCandidate(
     omitUndefinedFields({
       idHint: record.pluginId,
       effectivePluginId: record.pluginId,
+      legacyRuntimeId: record.legacyRuntimeId,
       source: record.source ?? resolveFallbackPluginSource(record),
       setupSource: record.setupSource || undefined,
       rootDir,

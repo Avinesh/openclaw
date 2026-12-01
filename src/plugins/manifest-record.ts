@@ -375,7 +375,10 @@ export function buildPluginManifestRecord(params: {
     enabledByDefaultOnPlatforms: params.manifest.enabledByDefaultOnPlatforms,
     generationOverlap: params.manifest.generationOverlap,
     autoEnableWhenConfiguredProviders: params.manifest.autoEnableWhenConfiguredProviders,
-    legacyPluginIds: params.manifest.legacyPluginIds,
+    legacyRuntimeId: params.candidate.legacyRuntimeId,
+    legacyPluginIds: params.candidate.legacyRuntimeId
+      ? [...(params.manifest.legacyPluginIds ?? []), params.candidate.legacyRuntimeId]
+      : params.manifest.legacyPluginIds,
     format: params.candidate.format ?? "openclaw",
     bundleFormat: params.candidate.bundleFormat,
     kind: params.manifest.kind,

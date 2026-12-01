@@ -257,6 +257,7 @@ export function buildInstalledPluginIndexRecords(params: {
     });
     const indexRecord: InstalledPluginIndexInventoryRecord = {
       pluginId: record.id,
+      ...(record.legacyRuntimeId ? { legacyRuntimeId: record.legacyRuntimeId } : {}),
       ...(record.contextEngineIds ? { contextEngineIds: record.contextEngineIds } : {}),
       manifestPath: record.manifestPath,
       manifestHash,

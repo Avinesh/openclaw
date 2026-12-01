@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { writeFixtureJson } from "../../../cli/cli-fixtures.test-support.js";
 import * as configModule from "../../../config/config.js";
 import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import * as temporaryState from "../../../infra/tmp-openclaw-dir.js";
 import { captureUpdateDoctorConfigWrites } from "../../../infra/update-doctor-result.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "../../../infra/update-managed-service-handoff-lease.js";
+import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
@@ -23,6 +25,54 @@ const recoveryState = {
   label: "plugin-id-recovery",
   env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
 };
+
+it.each(["indexed", "unindexed", "relocated"])(
+  "preserves the released pack entry binding when %s",
+  (scenario) =>
+    withOpenClawTestState(recoveryState, async (state) => {
+      const root = state.path("pack");
+      await fs.mkdir(root, { recursive: true });
+      const runtimeExtensions = ["./one-bundle.cjs", "./two-bundle.cjs"];
+      await writeFixtureJson(path.join(root, "openclaw.plugin.json"), {
+        id: "pack",
+        configSchema: { type: "object" },
+      });
+      for (const file of runtimeExtensions) {
+        await fs.writeFile(path.join(root, file), "module.exports = {};");
+      }
+      const entries = { "pack/two-bundle": { enabled: false } };
+      const policy = { allow: ["pack/one-bundle"], entries };
+      const config = { plugins: { ...policy, load: { paths: [root] } } };
+      // The old index stores the selected runtime file and its runtime-derived ID.
+      await writeFixtureJson(path.join(root, "package.json"), {
+        name: "pack",
+        openclaw: { extensions: runtimeExtensions },
+      });
+      if (scenario !== "unindexed") {
+        await seedInstalledPluginIndex({}, { config, env: state.env });
+      }
+
+      const relocated = scenario === "relocated";
+      const current = relocated ? state.path("other-package") : root;
+      if (relocated) {
+        await fs.cp(root, current, { recursive: true });
+      }
+      await writeFixtureJson(path.join(current, "package.json"), {
+        name: "pack",
+        openclaw: { extensions: ["./src/one.ts", "./src/two.ts"], runtimeExtensions },
+      });
+      const result = await recoverInstalledPluginConfigIds(
+        { plugins: { ...policy, load: { paths: [current] } } },
+        state.env,
+      );
+      expect(result.config.plugins).toEqual({
+        ...(relocated
+          ? policy
+          : { allow: ["pack/one"], entries: { "pack/two": { enabled: false } } }),
+        load: { paths: [current] },
+      });
+    }),
+);
 
 it.each(["repaired", "not-repaired", "different-root", "record-drift"] as const)(
   "keeps the commit fence after %s",

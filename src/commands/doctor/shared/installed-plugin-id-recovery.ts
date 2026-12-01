@@ -8,6 +8,7 @@ import { ConfigMutationConflictError } from "../../../config/mutation-conflict.j
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-records.js";
+import { readCurrentInstalledPluginIndex } from "../../../plugins/installed-plugin-index-store.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import {
   getOfficialExternalPluginCatalogEntry,
@@ -23,14 +24,14 @@ type InstalledPluginIdOwner = {
   rootDir: string;
   manifestHash: string;
   packageHash: string | undefined;
-  record: PluginInstallRecord;
+  record: PluginInstallRecord | undefined;
 };
 
 export type InstalledPluginIdRecovery = ReadonlyMap<string, InstalledPluginIdOwner>;
 
 async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
   await using cache = createPluginCache();
-  return withPluginCache(cache, () => {
+  return withPluginCache(cache, async () => {
     const records = loadInstalledPluginIndexInstallRecordsSync({ env });
     // Explicit records force complete maintenance discovery, including disabled,
     // local-load and every workspace owner; a partial runtime index cannot prove absence.
@@ -48,6 +49,9 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
         claimants.set(legacyId, owners);
       }
     }
+    const persisted = snapshot.plugins.some((plugin) => plugin.legacyRuntimeId)
+      ? await readCurrentInstalledPluginIndex({ env, requireValidIfPresent: true })
+      : null;
     const eligibleOwners = new Map<string, InstalledPluginIdOwner>();
     const candidateOwners = new Map<string, string>();
     for (const [legacyId, owners] of claimants) {
@@ -69,10 +73,31 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
       ) {
         continue;
       }
-      const record = records[plugin.id];
+      const packEntry = plugin.legacyRuntimeId === legacyId;
+      const installOwner = resolvePluginManifestInstallOwner(plugin);
+      const record = records[installOwner ?? plugin.id];
       const installed = snapshot.index.plugins.find(
         (entry) => entry.pluginId === plugin.id && entry.manifestPath === plugin.manifestPath,
       );
+      if (!installed) {
+        continue;
+      }
+      const owner = {
+        pluginId: plugin.id,
+        rootDir: installed.rootDir,
+        manifestHash: installed.manifestHash,
+        packageHash: installed.packageJson?.hash,
+        record: structuredClone(record),
+      };
+      if (packEntry) {
+        // The released resolver would select this file for the old ID. A recorded
+        // binding to another file takes precedence over that reconstructed mapping.
+        const prior = persisted?.plugins.find((entry) => entry.pluginId === legacyId);
+        if (!prior || (prior.rootDir === installed.rootDir && prior.source === installed.source)) {
+          eligibleOwners.set(legacyId, owner);
+        }
+        continue;
+      }
       const official = plugin.packageName
         ? getOfficialExternalPluginCatalogEntryForPackage(plugin.packageName)
         : undefined;
@@ -80,22 +105,15 @@ async function resolveInstalledPluginIdOwners(config: OpenClawConfig, env: NodeJ
       // path and unanimous registry provenance. A local package with the same name is not authority.
       if (
         !record ||
-        !installed ||
         plugin.trustedOfficialInstall !== true ||
-        resolvePluginManifestInstallOwner(plugin) !== plugin.id ||
+        installOwner !== plugin.id ||
         !official ||
         resolveOfficialExternalPluginId(official) !== plugin.id ||
         !resolveOfficialExternalPluginLegacyIds(official).includes(legacyId)
       ) {
         continue;
       }
-      eligibleOwners.set(legacyId, {
-        pluginId: plugin.id,
-        rootDir: installed.rootDir,
-        manifestHash: installed.manifestHash,
-        packageHash: installed.packageJson?.hash,
-        record: structuredClone(record),
-      });
+      eligibleOwners.set(legacyId, owner);
     }
     // A selected local shadow can hide the installed manifest's claims. Catalog
     // evidence preserves that old config; it never grants migration authority.

@@ -89,6 +89,17 @@ over the unscoped package name. The file base comes from the declared
 `openclaw.extensions` entry. For example, `./src/safety.ts` keeps the id
 `my-pack/safety` when its `runtimeExtensions` entry points to `./dist/safety-bundle.mjs`.
 
+When you upgrade from a version that used runtime filenames for pack IDs, Doctor
+moves settings to the source ID when the old ID identifies the same package entry.
+If the installed index records another directory or file for that ID, Doctor keeps
+the original settings for inspection. Normal updates run Doctor. After a direct package
+upgrade, run `openclaw doctor --fix`. The same runtime module can continue to
+export its previous ID. When publishing a new runtime filename, export the source ID.
+
+If two declarations would have the same ID, or one declaration would take a
+sibling's runtime ID, the pack keeps its runtime IDs. Give the source entries
+distinct basenames to use declaration-based IDs.
+
 If your plugin imports npm deps, install them in that directory so
 `node_modules` is available (`npm install` / `pnpm install`).
 

@@ -354,40 +354,73 @@ function derivePackagePluginIdHint(packageName: unknown): string | undefined {
   return normalizeOptionalString(unscoped);
 }
 
+type ResolvedPluginPackageEntry = {
+  idHint: string;
+  entryPath: string;
+  source: string;
+  legacyRuntimeId?: string;
+};
+
 export function resolvePluginPackageEntries(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): Array<{ idHint: string; entryPath: string; source: string }> {
-  const entryIdSources = groupPluginRecords(resolvePackageRuntimeExtensions(params), (entry) => {
-    const manifestId = params.manifestId;
-    const packageName = params.manifest?.name;
-    const fallbackId = path.basename(params.packageDir);
-    const hasMultipleExtensions = params.extensions.length > 1;
-    const base = path.parse(entry.entryPath).name;
-    // Channel ids own transport diagnostics; package candidates retain their shipped plugin identity.
-    const pluginId =
-      normalizeOptionalString(manifestId) ?? derivePackagePluginIdHint(packageName) ?? fallbackId;
-    return hasMultipleExtensions ? `${pluginId}/${base}` : pluginId;
-  });
-  const entries: Array<{ idHint: string; entryPath: string; source: string }> = [];
-  for (const [idHint, sources] of entryIdSources) {
-    // Entry ids derive from basenames; colliding entries must not silently vanish in the registry.
-    if (params.extensions.length > 1 && sources.length > 1) {
+): ResolvedPluginPackageEntry[] {
+  const resolved = resolvePackageRuntimeExtensions(params);
+  const packageId =
+    normalizeOptionalString(params.manifestId) ??
+    derivePackagePluginIdHint(params.manifest?.name) ??
+    path.basename(params.packageDir);
+  if (params.extensions.length === 1) {
+    return resolved.map((entry) => ({ ...entry, idHint: packageId }));
+  }
+
+  const declaredNames = new Set(params.extensions.map((entry) => path.parse(entry).name));
+  const entries = resolved.map(({ entryPath, source }) => ({
+    entryPath,
+    source,
+    declaredName: path.parse(entryPath).name,
+    runtimeName: path.parse(source).name,
+  }));
+  const runtimeGroups = groupPluginRecords(entries, (entry) => entry.runtimeName);
+  // A spelling shared by two children cannot be an alias. Keep these packs on
+  // their released IDs until the publisher gives each declaration a distinct name.
+  const keepRuntimeIds =
+    declaredNames.size !== params.extensions.length ||
+    entries.some(
+      ({ declaredName, runtimeName }) =>
+        declaredName !== runtimeName &&
+        declaredNames.has(runtimeName) &&
+        runtimeGroups.get(runtimeName)?.length === 1,
+    );
+  const groups = keepRuntimeIds
+    ? runtimeGroups
+    : groupPluginRecords(entries, (entry) => entry.declaredName);
+  const result: ResolvedPluginPackageEntry[] = [];
+  for (const [name, group] of groups) {
+    const idHint = `${packageId}/${name}`;
+    if (group.length > 1) {
       params.diagnostics.push({
         level: "error",
         pluginId: idHint,
         source: params.sourceLabel,
         message:
           `plugin package entries collide on derived id "${idHint}" ` +
-          `(${sources.map((entry) => entry.entryPath).join(", ")}); ` +
+          `(${group.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
           "rename the entry files to unique basenames",
       });
       continue;
     }
-    for (const entry of sources) {
-      entries.push({ ...entry, idHint });
+    for (const { entryPath, source, runtimeName } of group) {
+      result.push({
+        idHint,
+        entryPath,
+        source,
+        ...(name !== runtimeName && runtimeGroups.get(runtimeName)?.length === 1
+          ? { legacyRuntimeId: `${packageId}/${runtimeName}` }
+          : {}),
+      });
     }
   }
-  return entries;
+  return result;
 }
 
 function isSourceCheckoutExtensionsDir(extensionsDir: string): boolean {
@@ -474,6 +507,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
   function addCandidate(params: {
     idHint: string;
     effectivePluginId?: string;
+    legacyRuntimeId?: string;
     installOwner?: string;
     installOwnerAmbiguous?: true;
     diagnosticIdHint?: string;
@@ -530,6 +564,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const candidate = {
       idHint: params.idHint,
       ...(params.effectivePluginId ? { effectivePluginId: params.effectivePluginId } : {}),
+      ...(params.legacyRuntimeId ? { legacyRuntimeId: params.legacyRuntimeId } : {}),
       ...(params.diagnosticIdHint && params.diagnosticIdHint !== params.idHint
         ? { diagnosticIdHint: params.diagnosticIdHint }
         : {}),
@@ -633,10 +668,12 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
       source: string,
       idHint: string,
       effectivePluginId?: string,
+      legacyRuntimeId?: string,
     ): void => {
       addCandidate({
         idHint,
         ...(effectivePluginId ? { effectivePluginId } : {}),
+        legacyRuntimeId,
         diagnosticIdHint: pluginIdHint,
         source,
         ...(setupSource ? { setupSource } : {}),
@@ -663,6 +700,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
           entry.source,
           entry.idHint,
           extensions.length > 1 ? entry.idHint : undefined,
+          entry.legacyRuntimeId,
         );
       }
       return true;
