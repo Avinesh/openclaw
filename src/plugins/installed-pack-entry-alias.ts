@@ -77,9 +77,9 @@ export function prepareIndexedPackEntryAliases(
       });
       packages.set(key, entries);
     }
-    const entry = entries.find(
+    const matchingEntry = entries.find(
       (entry) => entry.idHint === record.pluginId && entry.source === record.source,
     );
-    return recordPackEntryAlias(candidate, entry?.legacyRuntimeId);
+    return recordPackEntryAlias(candidate, matchingEntry?.legacyRuntimeId);
   };
 }
