@@ -12,6 +12,7 @@ import {
 } from "./package-entrypoints.js";
 import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 type ExtensionEntryValidation = { ok: true; exists: boolean } | { ok: false; error: string };
 
@@ -422,7 +423,7 @@ export function resolvePackageRuntimeExtensionSources(
 }
 
 /** Keeps declarations paired with their runtime sources when earlier entries cannot resolve. */
-export function resolvePackageRuntimeExtensions(params: {
+function resolvePackageRuntimeExtensions(params: {
   packageDir: string;
   packageRootRealPath?: string;
   manifest: PackageManifest | null;
@@ -450,4 +451,93 @@ export function resolvePackageRuntimeExtensions(params: {
     });
     return source ? [{ entryPath, source }] : [];
   });
+}
+
+export function derivePackagePluginIdHint(packageName: unknown): string | undefined {
+  const rawPackageName = normalizeOptionalString(packageName);
+  if (!rawPackageName) {
+    return undefined;
+  }
+  // Scoped package names must normalize to their unscoped runtime owner so
+  // diagnostics, config keys, and discovered plugin identities cannot diverge.
+  const unscoped = rawPackageName.slice(rawPackageName.lastIndexOf("/") + 1);
+  for (const suffix of ["-provider", "-plugin"]) {
+    if (unscoped.endsWith(suffix) && unscoped.length > suffix.length) {
+      return unscoped.slice(0, -suffix.length);
+    }
+  }
+  return normalizeOptionalString(unscoped);
+}
+
+type ResolvedPluginPackageEntry = {
+  idHint: string;
+  entryPath: string;
+  source: string;
+  legacyRuntimeId?: string;
+};
+
+export function resolvePluginPackageEntries(
+  params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
+): ResolvedPluginPackageEntry[] {
+  const resolved = resolvePackageRuntimeExtensions(params);
+  const packageId =
+    normalizeOptionalString(params.manifestId) ??
+    derivePackagePluginIdHint(params.manifest?.name) ??
+    path.basename(params.packageDir);
+  if (params.extensions.length === 1) {
+    return resolved.map((entry) => ({ ...entry, idHint: packageId }));
+  }
+
+  const declaredNames = new Set(params.extensions.map((entry) => path.parse(entry).name));
+  const entries = resolved.map(({ entryPath, source }) => ({
+    entryPath,
+    source,
+    declaredName: path.parse(entryPath).name,
+    runtimeName: path.parse(source).name,
+  }));
+  const runtimeGroups = groupPluginRecords(entries, (entry) => entry.runtimeName);
+  // A spelling shared by two children cannot be an alias. Keep these packs on
+  // their released IDs until the publisher gives each declaration a distinct name.
+  const keepRuntimeIds =
+    declaredNames.size !== params.extensions.length ||
+    entries.some(
+      ({ declaredName, runtimeName }) =>
+        declaredName !== runtimeName &&
+        declaredNames.has(runtimeName) &&
+        runtimeGroups.get(runtimeName)?.length === 1,
+    );
+  // When declaration IDs are unique, each entry must also select a distinct runtime file.
+  const groups = keepRuntimeIds
+    ? runtimeGroups
+    : groupPluginRecords(entries, (entry) => entry.source);
+  const result: ResolvedPluginPackageEntry[] = [];
+  for (const [key, group] of groups) {
+    if (group.length > 1) {
+      const pluginId = keepRuntimeIds ? `${packageId}/${key}` : packageId;
+      params.diagnostics.push({
+        level: "error",
+        pluginId,
+        source: params.sourceLabel,
+        message: keepRuntimeIds
+          ? `plugin package entries collide on derived id "${pluginId}" ` +
+            `(${group.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
+            "rename the entry files to unique basenames"
+          : `plugin package entries ${group.map((entry) => entry.entryPath).join(", ")} ` +
+            `resolve to the same runtime file "${path.relative(params.packageDir, key)}"`,
+      });
+      continue;
+    }
+    for (const { entryPath, source, declaredName, runtimeName } of group) {
+      const name = keepRuntimeIds ? runtimeName : declaredName;
+      result.push({
+        idHint: `${packageId}/${name}`,
+        entryPath,
+        source,
+        ...(name !== runtimeName && runtimeGroups.get(runtimeName)?.length === 1
+          ? { legacyRuntimeId: `${packageId}/${runtimeName}` }
+          : {}),
+      });
+    }
+  }
+  return result;
 }

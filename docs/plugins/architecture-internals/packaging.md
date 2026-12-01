@@ -88,6 +88,8 @@ id becomes `<manifestOrPackageName>/<fileBase>`. The manifest id takes precedenc
 over the unscoped package name. The file base comes from the declared
 `openclaw.extensions` entry. For example, `./src/safety.ts` keeps the id
 `my-pack/safety` when its `runtimeExtensions` entry points to `./dist/safety-bundle.mjs`.
+Each entry must resolve to a different runtime file. Discovery reports an error
+for entries that share a file.
 
 When you upgrade from a version that used runtime filenames for pack IDs, Doctor
 moves settings to the source ID when the old ID identifies the same package entry.

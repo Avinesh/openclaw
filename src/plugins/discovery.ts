@@ -48,7 +48,8 @@ import {
   type PackageManifest,
 } from "./manifest.js";
 import {
-  resolvePackageRuntimeExtensions,
+  derivePackagePluginIdHint,
+  resolvePluginPackageEntries,
   resolvePackageSetupSource,
 } from "./package-entry-resolution.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
@@ -66,7 +67,6 @@ import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import { groupPluginRecords } from "./record-groups.js";
 import { resolvePluginSourceRoots, type PluginSourceRoots } from "./roots.js";
 import { normalizePluginDependencySpecs } from "./status-dependencies-core.js";
 
@@ -336,91 +336,6 @@ function readPackageManifest(
   }
   const parsed = parsePluginCacheJson(file);
   return parsed.ok && isRecord(parsed.value) ? (parsed.value as PackageManifest) : null;
-}
-
-function derivePackagePluginIdHint(packageName: unknown): string | undefined {
-  const rawPackageName = normalizeOptionalString(packageName);
-  if (!rawPackageName) {
-    return undefined;
-  }
-  // Scoped package names must normalize to their unscoped runtime owner so
-  // diagnostics, config keys, and discovered plugin identities cannot diverge.
-  const unscoped = rawPackageName.slice(rawPackageName.lastIndexOf("/") + 1);
-  for (const suffix of ["-provider", "-plugin"]) {
-    if (unscoped.endsWith(suffix) && unscoped.length > suffix.length) {
-      return unscoped.slice(0, -suffix.length);
-    }
-  }
-  return normalizeOptionalString(unscoped);
-}
-
-type ResolvedPluginPackageEntry = {
-  idHint: string;
-  entryPath: string;
-  source: string;
-  legacyRuntimeId?: string;
-};
-
-export function resolvePluginPackageEntries(
-  params: Parameters<typeof resolvePackageRuntimeExtensions>[0] & { manifestId?: string },
-): ResolvedPluginPackageEntry[] {
-  const resolved = resolvePackageRuntimeExtensions(params);
-  const packageId =
-    normalizeOptionalString(params.manifestId) ??
-    derivePackagePluginIdHint(params.manifest?.name) ??
-    path.basename(params.packageDir);
-  if (params.extensions.length === 1) {
-    return resolved.map((entry) => ({ ...entry, idHint: packageId }));
-  }
-
-  const declaredNames = new Set(params.extensions.map((entry) => path.parse(entry).name));
-  const entries = resolved.map(({ entryPath, source }) => ({
-    entryPath,
-    source,
-    declaredName: path.parse(entryPath).name,
-    runtimeName: path.parse(source).name,
-  }));
-  const runtimeGroups = groupPluginRecords(entries, (entry) => entry.runtimeName);
-  // A spelling shared by two children cannot be an alias. Keep these packs on
-  // their released IDs until the publisher gives each declaration a distinct name.
-  const keepRuntimeIds =
-    declaredNames.size !== params.extensions.length ||
-    entries.some(
-      ({ declaredName, runtimeName }) =>
-        declaredName !== runtimeName &&
-        declaredNames.has(runtimeName) &&
-        runtimeGroups.get(runtimeName)?.length === 1,
-    );
-  const groups = keepRuntimeIds
-    ? runtimeGroups
-    : groupPluginRecords(entries, (entry) => entry.declaredName);
-  const result: ResolvedPluginPackageEntry[] = [];
-  for (const [name, group] of groups) {
-    const idHint = `${packageId}/${name}`;
-    if (group.length > 1) {
-      params.diagnostics.push({
-        level: "error",
-        pluginId: idHint,
-        source: params.sourceLabel,
-        message:
-          `plugin package entries collide on derived id "${idHint}" ` +
-          `(${group.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
-          "rename the entry files to unique basenames",
-      });
-      continue;
-    }
-    for (const { entryPath, source, runtimeName } of group) {
-      result.push({
-        idHint,
-        entryPath,
-        source,
-        ...(name !== runtimeName && runtimeGroups.get(runtimeName)?.length === 1
-          ? { legacyRuntimeId: `${packageId}/${runtimeName}` }
-          : {}),
-      });
-    }
-  }
-  return result;
 }
 
 function isSourceCheckoutExtensionsDir(extensionsDir: string): boolean {
