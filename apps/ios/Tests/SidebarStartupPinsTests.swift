@@ -305,6 +305,29 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
     }
 
+    func testDrawerNamesAgentSlotBeforeFirstRoster() throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = UUID().uuidString
+        let sidebar = RootSidebar(
+            model: RootSidebarModel(), selectedDestination: .chat, isSidebarVisible: true,
+            selectDestination: { _ in }, selectSession: { _ in }, openPagesEditor: {}, openSearch: {})
+            .environment(app)
+            .environment(GatewayConnectionController(appModel: app, startDiscovery: false))
+        let host = UIHostingController(rootView: sidebar)
+        let bounds = CGRect(x: 0, y: 0, width: 340, height: 850)
+        let window = UIWindow(frame: bounds)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: bounds.size).image { _ in
+            host.view.drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+        let words = try Self.words(in: Self.labels(in: image))
+        XCTAssertTrue(words.contains("Sessions"), "The drawer must be visible")
+        XCTAssertTrue(words.contains("Agent"), "The drawer must identify the agent slot before its first roster")
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
             try await exerciseDrawer(scheme: scheme)
@@ -431,7 +454,6 @@ final class SidebarStartupPinsTests: XCTestCase {
     private func exerciseDrawer(scheme: ColorScheme) async throws {
         let theme = scheme == .dark ? "dark" : "light"
         let app = NodeAppModel()
-        app.connectedGatewayID = UUID().uuidString
         let controller = GatewayConnectionController(appModel: app, startDiscovery: false)
         let model = RootSidebarModel()
         func row(_ name: String, updated: Double) -> OpenClawChatSessionEntry {
@@ -478,9 +500,7 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
 
         await Task.yield()
-        let offlineLabels = try Self.labels(in: image())
-        XCTAssertNotNil(offlineLabels["Atlas"], "Cached conversations remain reachable offline")
-        _ = try XCTUnwrap(offlineLabels["Agent"], "The drawer must identify the agent slot before its first roster")
+        XCTAssertNotNil(try Self.labels(in: image())["Atlas"], "Cached conversations remain reachable offline")
         app.apply(.attemptStarted, to: .operator, route: nil)
         await Task.yield()
         let opening = image()
