@@ -35,6 +35,7 @@ struct DashboardPageContent: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
+    @Environment(\.gatewayPageRecovery) private var recovery
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     @Binding var navigationPath: [SettingsRoute]
     let path: String
@@ -84,31 +85,39 @@ struct DashboardPageContent: View {
                 },
                 embedCompatibility: self.embedCompatibility,
                 openGateway: { self.navigationPath.append(.gateway) })
+        } else if GatewayStatusBuilder.buildChat(appModel: self.appModel) == .connected {
+            // Connected, but this connection can't open the web page (no admin scope, no Dashboard address).
+            OpenClawUnavailableView(
+                systemImage: "rectangle.slash",
+                title: String(format: String(localized: "%@ isn’t available"), self.title),
+                message: accessProblem ?? String(localized: "This Gateway connection has no Dashboard address."),
+                primary: .init(
+                    title: String(localized: "Connection Settings"),
+                    accessibilityIdentifier: "DashboardPage.OpenSettings",
+                    perform: self.openConnection))
         } else {
-            ContentUnavailableView {
-                Label {
-                    Text("Dashboard unavailable").font(OpenClawType.headline)
-                } icon: {
-                    Image(systemName: "rectangle.slash")
-                }
-            } description: {
-                Text(verbatim: accessProblem ?? String(localized: "This Gateway connection has no Dashboard address."))
-                    .font(OpenClawType.body)
-            } actions: {
-                Button {
-                    if let onOpenConnection {
-                        onOpenConnection()
-                    } else {
-                        self.navigationPath.append(.gateway)
-                    }
-                } label: {
-                    Text("Connection settings").font(OpenClawType.subheadSemiBold)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .tint(.primary)
-                .accessibilityIdentifier("DashboardPage.OpenSettings")
-            }
+            GatewayUnavailableView(
+                systemImage: "rectangle.slash",
+                firstSetupMessage: String(format: String(localized: "Connect your Gateway to view %@."), self.title),
+                offlineMessage: {
+                    String(format: String(localized: "%1$@ is available when %2$@ is back online."), self.title, $0)
+                })
+                .environment(\.gatewayPageRecovery, self.pageRecovery)
+        }
+    }
+
+    /// The root's recovery, with Connection Settings opening where this page can reach it.
+    private var pageRecovery: GatewayPageRecovery {
+        var recovery = self.recovery
+        recovery.openConnectionSettings = { self.openConnection() }
+        return recovery
+    }
+
+    private func openConnection() {
+        if let onOpenConnection {
+            onOpenConnection()
+        } else {
+            self.navigationPath.append(.gateway)
         }
     }
 }
