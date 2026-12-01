@@ -33,7 +33,6 @@ import {
 import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
-import type { createLegacyProgressReader, LegacySessionLine } from "./session-ingestion-legacy.js";
 
 export const SESSION_CORPUS_RELATIVE_DIR = path.join("memory", ".dreams", "session-corpus");
 export const SESSION_INGESTION_SCORE = 0.58;
@@ -320,6 +319,23 @@ async function statSessionSource(source: SessionIngestionSource) {
     : null;
 }
 
+export type LegacySessionLine = {
+  contentIndex: number;
+  hash: string;
+  observedAt: number;
+  rendered?: string;
+  priorScopeSeen: boolean;
+};
+
+export type LegacySessionProgressReader = (params: {
+  file: SessionIngestionFileState;
+  agentId: string;
+  stateKey: string;
+  scope: string;
+  lines: LegacySessionLine[];
+  seen: ReadonlySet<string>;
+}) => Promise<SessionIngestionFileState>;
+
 export async function scanSessionIngestionSource(params: {
   source: SessionIngestionSource;
   previous?: SessionIngestionFileState;
@@ -327,7 +343,7 @@ export async function scanSessionIngestionSource(params: {
   timezone?: string;
   maxCandidates?: number;
   verifyContent?: boolean;
-  readLegacyProgress: ReturnType<typeof createLegacyProgressReader>;
+  readLegacyProgress: LegacySessionProgressReader;
   acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
   classifyDay: (day: string) => DayDisposition;
 }): Promise<SessionIngestionScan> {

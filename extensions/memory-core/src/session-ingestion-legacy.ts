@@ -1,32 +1,18 @@
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import {
-  advanceSessionIngestionCheckpoint,
-  type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
+import { advanceSessionIngestionCheckpoint } from "./dreaming-ingestion-state.js";
 import { readWorkspaceText } from "./memory-workspace-files.js";
 import { readSessionBackfillReservations } from "./session-backfill-lifecycle.js";
-import { SESSION_CORPUS_RELATIVE_DIR } from "./session-ingestion.js";
-
-export type LegacySessionLine = {
-  contentIndex: number;
-  hash: string;
-  observedAt: number;
-  rendered?: string;
-  priorScopeSeen: boolean;
-};
+import {
+  SESSION_CORPUS_RELATIVE_DIR,
+  type LegacySessionLine,
+  type LegacySessionProgressReader,
+} from "./session-ingestion.js";
 
 /** Consult release side effects only while converting an ID-less, verified source prefix. */
-export function createLegacyProgressReader(workspaceDir: string) {
+export function createLegacyProgressReader(workspaceDir: string): LegacySessionProgressReader {
   let journal: ReturnType<typeof readSessionBackfillReservations> | undefined;
-  return async (params: {
-    file: SessionIngestionFileState;
-    agentId: string;
-    stateKey: string;
-    scope: string;
-    lines: LegacySessionLine[];
-    seen: ReadonlySet<string>;
-  }): Promise<SessionIngestionFileState> => {
+  return async (params) => {
     const { file, lines, agentId, stateKey, scope, seen } = params;
     const counts = new Map<string, number>();
     const citations = new Map<string, number>();
