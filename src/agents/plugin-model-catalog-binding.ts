@@ -13,6 +13,7 @@ import {
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveFencedInventoryProfileOrder } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { OLLAMA_LOCAL_AUTH_MARKER } from "./model-auth-markers.js";
 import {
   createCatalogApiKeyResolver,
   createCatalogAuthResolver,
@@ -77,14 +78,14 @@ export function getPluginModelCatalogBinding(params: {
     return undefined;
   }
 
-  // The bundled Ollama discovery hook returns its declared local marker only when it lists
-  // without sending a credential. Bind that successful source to the same endpoint and config.
+  // This marker denotes a listing made without a credential. Other non-secret markers
+  // can stand for OAuth or ambient credentials and cannot identify a local listing.
   const localMarker =
     plugin.origin === "bundled" &&
-    provider === "ollama" &&
     pluginId === provider &&
-    plugin.nonSecretAuthMarkers?.length === 1
-      ? plugin.nonSecretAuthMarkers[0]
+    plugin.nonSecretAuthMarkers?.length === 1 &&
+    plugin.nonSecretAuthMarkers[0] === OLLAMA_LOCAL_AUTH_MARKER
+      ? OLLAMA_LOCAL_AUTH_MARKER
       : undefined;
   const localListing =
     localMarker &&

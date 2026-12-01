@@ -1,0 +1,3 @@
+# Restart and rotation need independent coverage of local and hosted listings,
+# configured native routes, SDK-selected credentials and credential recovery.
+383

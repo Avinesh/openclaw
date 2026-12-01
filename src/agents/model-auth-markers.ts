@@ -21,7 +21,7 @@ export const MINIMAX_OAUTH_MARKER = "minimax-oauth";
 /** Prefix for persisted OAuth-backed API-key marker values. */
 const OAUTH_API_KEY_MARKER_PREFIX = "oauth:";
 /** Marker for local Ollama auth that does not use a real API key. */
-const OLLAMA_LOCAL_AUTH_MARKER = "ollama-local";
+export const OLLAMA_LOCAL_AUTH_MARKER = "ollama-local";
 /** @deprecated Bundled local-provider marker; do not use from third-party plugins. */
 export const CUSTOM_LOCAL_AUTH_MARKER = "custom-local";
 /** @deprecated Codex provider-owned marker; do not use from third-party plugins. */

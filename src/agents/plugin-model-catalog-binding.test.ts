@@ -132,6 +132,18 @@ it("restores the bundled Ollama listing only for the source that published its l
   expect(
     getPluginModelCatalogBinding({ ...facts, provider, pluginId: provider, observation }),
   ).toBeUndefined();
+  // An ambient-auth placeholder can accompany a listing without identifying the account.
+  const ambientMarker = "fixture-ambient-auth";
+  expect(
+    getPluginModelCatalogBinding({
+      ...facts,
+      provider,
+      pluginId: provider,
+      metadata: pluginOwnerSnapshot(provider, provider, { nonSecretAuthMarkers: [ambientMarker] }),
+      observation: { ...observation, auth: { apiKey: ambientMarker } },
+      listedApiKey: ambientMarker,
+    }),
+  ).toBeUndefined();
   const { contents } = boundCatalog(provider, provider, entry, {
     ...facts,
     listedApiKey: marker,

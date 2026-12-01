@@ -180,7 +180,7 @@ describe("ClawRouter provider catalog", () => {
     const modelId = "google/gemini-4-argon";
     const { models } = await buildClawRouterProviderConfig({
       apiKey: "router-test-key",
-      requestedModel: { modelId },
+      requestedModel: { modelId, modelRegistry: ModelRegistry.inMemory(AuthStorage.inMemory()) },
     });
     expect(models.find((model) => model.id === modelId)?.params?.clawrouterRoute).toMatchObject({
       api: "google-generative-ai",

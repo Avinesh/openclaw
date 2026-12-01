@@ -471,9 +471,10 @@ describe("ModelRegistry", () => {
     const data = bindingAuth("zai").credentials;
     const runtime = AuthStorage.inMemory();
     runtime.setRuntimeApiKey("zai", "fixture-key");
+    const contents = JSON.stringify({ zai: { type: "api_key", key: "SDK_CATALOG_TEST_KEY" } });
     const backendStorage = AuthStorage.fromStorage({
-      withLock: (read) =>
-        read(JSON.stringify({ zai: { type: "api_key", key: "SDK_CATALOG_TEST_KEY" } })).result,
+      withLock: (read) => read(contents).result,
+      withLockAsync: async (read) => (await read(contents)).result,
     });
     await withEnvAsync({ SDK_CATALOG_TEST_KEY: "fixture-key" }, async () => {
       for (const storage of [AuthStorage.inMemory(data), backendStorage, runtime]) {
