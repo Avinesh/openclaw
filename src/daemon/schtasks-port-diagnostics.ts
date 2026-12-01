@@ -1,8 +1,52 @@
+import { listProcesses } from "@openclaw/proc-safe/inspect";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import type { PortUsageStatus } from "../infra/ports-types.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { sleep } from "../utils.js";
+import { matchesInstalledProgramArguments } from "./schtasks-process-snapshot.js";
+
+export async function windowsServiceOwnsListener(
+  port: number,
+  servicePid: number,
+  installedArguments: string[],
+  lockCreatedAt: string,
+): Promise<boolean> {
+  const usage = await inspectPortUsage(port, { knownRuntimePid: servicePid });
+  if (
+    usage.status !== "busy" ||
+    !usage.listeners.length ||
+    usage.listeners.some(({ pid }) => pid !== servicePid)
+  ) {
+    return false;
+  }
+  try {
+    const [resident] = listProcesses({
+      pids: [servicePid],
+      includeCommand: true,
+      timeoutMs: 15_000,
+    });
+    if (
+      resident?.owner !== "same" ||
+      !resident.identity ||
+      resident.identity.exited ||
+      !resident.command?.argv.length
+    ) {
+      return false;
+    }
+    // A recycled PID can run the same command. Use the kernel image and birth
+    // identity; April recorded the lock creation time to millisecond precision.
+    return (
+      Math.floor(resident.identity.startTimeMicros / 1000) <= Date.parse(lockCreatedAt) &&
+      matchesInstalledProgramArguments(
+        [resident.command.executable, ...resident.command.argv.slice(1)],
+        installedArguments,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 
 export async function describeUnverifiedPortListeners(
   port: number,

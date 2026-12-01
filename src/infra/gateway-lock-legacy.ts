@@ -11,7 +11,7 @@ import {
 export async function readLegacyGatewayLockIdentity(env: NodeJS.ProcessEnv) {
   const uid = process.getuid?.();
   const lockDir = path.join(os.tmpdir(), uid === undefined ? "openclaw" : `openclaw-${uid}`);
-  const { configLockPath } = resolveGatewayLockPaths(env, lockDir);
+  const { configLockPath, configPath } = resolveGatewayLockPaths(env, lockDir);
   const payload = await readLockPayload(configLockPath, true).catch((cause: unknown) => {
     throw new GatewayLockError(
       `Legacy Gateway lock could not be read at ${configLockPath}; inspect that file as the Gateway service account before retrying maintenance.`,
@@ -24,7 +24,24 @@ export async function readLegacyGatewayLockIdentity(env: NodeJS.ProcessEnv) {
   const state = await resolveGatewayOwnerStatus(payload.pid, payload, process.platform, {
     lockPath: configLockPath,
   });
-  return state === "dead" ? undefined : { pid: payload.pid, state, path: configLockPath };
+  if (state === "dead") {
+    return undefined;
+  }
+  return {
+    pid: payload.pid,
+    state,
+    path: configLockPath,
+    windowsLegacyLockCreatedAt:
+      process.platform === "win32" &&
+      payload.processNamespace === undefined &&
+      payload.machineIdentity === undefined &&
+      payload.role === undefined &&
+      payload.ownerId === undefined &&
+      payload.startTime === undefined &&
+      payload.configPath === configPath
+        ? payload.createdAt
+        : undefined,
+  };
 }
 
 export async function assertLegacyGatewayStoppedForMaintenance(

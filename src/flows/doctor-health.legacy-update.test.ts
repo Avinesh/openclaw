@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as processInspection from "@openclaw/proc-safe/inspect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatCliCommand } from "../cli/command-format.js";
 import * as serviceMaintenance from "../cli/update-cli/update-command-service-maintenance.js";
@@ -11,6 +12,10 @@ import { ensureHeartbeatMonitorJobs } from "../commands/doctor-heartbeat-cadence
 import { decodeDoctorHeartbeatJobRows } from "../commands/doctor-heartbeat-jobs.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
 import { recoverDoctorHeartbeatRun } from "../commands/doctor-heartbeat-run-recovery.js";
+import {
+  assertStaleDoctorGatewayStopped,
+  inspectStaleDoctorGateway,
+} from "../commands/doctor-maintenance-stale-service.js";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
 import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -40,17 +45,23 @@ import * as runtimePaths from "../daemon/runtime-paths.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
 import { seedCompletedRuntimePinMigration } from "../daemon/test-helpers/service-audit-runtime-pin.js";
 import * as legacyGatewayLock from "../infra/gateway-lock-legacy.js";
+import * as heartbeat from "../infra/gateway-lock-payload.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import * as packageJson from "../infra/package-json.js";
+import * as ports from "../infra/ports-inspect.js";
 import * as builtRuntime from "../infra/update-git-runtime.js";
+import * as processLiveness from "../shared/pid-alive.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as timers from "../utils/sleep.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
+vi.mock("@openclaw/proc-safe/inspect", { spy: true });
+
 const { mocks, createDoctorRuntime, createDoctorConfig, stubDoctorEnv, withDoctorState } =
   await import("./doctor-health.test-support.js");
 const candidateVersion = "2026.9.4";
@@ -503,6 +514,124 @@ it.each([
   },
 );
 
+it.each([
+  "matched",
+  "different-lock-pid",
+  "different-listener-pid",
+  "different-command",
+  "different-owner",
+  "reused-pid",
+] as const)(
+  "checks an April Windows Gateway against the registered service and listener: %s",
+  async (identity) => {
+    await withDoctorState(async (state) => {
+      const service = managedService(state);
+      const command = await service.readCommand();
+      vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockResolvedValue({
+        pid: identity === "different-lock-pid" ? 4201 : 4200,
+        state: "unknown",
+        path: state.path("legacy-gateway.lock"),
+        windowsLegacyLockCreatedAt: "2026-04-21T00:00:00.000Z",
+      });
+      vi.spyOn(ports, "inspectPortUsage").mockResolvedValue({
+        port: 19754,
+        status: "busy",
+        listeners: [{ pid: identity === "different-listener-pid" ? 4201 : 4200 }],
+        hints: [],
+      });
+      const argv =
+        identity === "different-command"
+          ? [
+              command.programArguments[0],
+              "another-install/openclaw.mjs",
+              "gateway",
+              "--port",
+              "19754",
+            ]
+          : command.programArguments;
+      vi.spyOn(processInspection, "listProcesses").mockReturnValue([
+        {
+          pid: 4200,
+          owner: identity === "different-owner" ? "different" : "same",
+          identity: {
+            pid: 4200,
+            parentPid: 41,
+            exited: false,
+            startTimeResolutionMicros: 1,
+            startTimeMicros:
+              Date.parse(
+                identity === "reused-pid" ? "2026-04-22T00:00:00Z" : "2026-04-20T00:00:00Z",
+              ) * 1000,
+          },
+          command: { executable: argv[0], argv, environment: {} },
+        },
+      ]);
+      const result = inspectStaleDoctorGateway({
+        root: process.cwd(),
+        env: state.env,
+        before: {
+          stopped: false,
+          running: true,
+          inspected: true,
+          runtimeInspected: true,
+          servicePid: 4200,
+          serviceEnv: state.env,
+          serviceUpdateVerdict: {
+            kind: "owned",
+            root: process.cwd(),
+            fingerprint: "fixture",
+            refreshDefinition: false,
+          },
+        },
+      });
+      if (identity === "matched") {
+        await expect(result).resolves.toMatchObject({ pid: 4200, port: 19754 });
+      } else {
+        await expect(result).rejects.toMatchObject({
+          failureFacts: failureFacts({ code: "stale-gateway-service-unverified" }),
+        });
+      }
+    });
+  },
+);
+
+it.each(["expired", "replaced"] as const)(
+  "settles a fresh April lock after the verified service stops: %s",
+  async (finalLock) => {
+    const now = Date.parse("2026-04-21T00:01:00Z");
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(heartbeat, "readLockHeartbeat").mockReturnValue(now - 60_000);
+    vi.spyOn(processLiveness, "isPidDefinitelyDead").mockReturnValue(true);
+    const delay = vi.spyOn(timers, "sleep").mockResolvedValue();
+    const lock = {
+      pid: 4200,
+      state: "unknown" as const,
+      path: "gateway.lock",
+      windowsLegacyLockCreatedAt: "2026-04-21T00:00:00Z",
+    };
+    vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity")
+      .mockResolvedValueOnce(lock)
+      .mockResolvedValueOnce(
+        finalLock === "expired" ? undefined : { ...lock, pid: 4201, state: "alive" },
+      );
+    mocks.service.mockReturnValue({ readRuntime: async () => ({ status: "stopped" }) });
+    const stop = assertStaleDoctorGatewayStopped({
+      env: {},
+      stale: { pid: 4200, port: 19754, version: candidateVersion, buildId: candidateBuildId },
+      stopBudgetMs: 60_000,
+    });
+    if (finalLock === "expired") {
+      await expect(stop).resolves.toBeUndefined();
+    } else {
+      await expect(stop).rejects.toThrow("legacy lock owner=4201");
+    }
+    expect(delay).toHaveBeenCalledWith(
+      heartbeat.GATEWAY_OWNER_HEARTBEAT_STALE_MS - 60_000 + 1,
+      undefined,
+    );
+  },
+);
+
 it("imports retained legacy sessions after verified stop and before any candidate RPC", async () => {
   await withDoctorState(async (state) => {
     const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
@@ -519,7 +648,12 @@ it("imports retained legacy sessions after verified stop and before any candidat
     vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockImplementation(async () => {
       const runtime = await service.readRuntime();
       return runtime.pid === 4200
-        ? { pid: 4200, state: "alive", path: state.path("legacy-gateway.lock") }
+        ? {
+            pid: 4200,
+            state: "alive",
+            path: state.path("legacy-gateway.lock"),
+            windowsLegacyLockCreatedAt: undefined,
+          }
         : undefined;
     });
     mocks.inspectGatewayRestart.mockImplementation(async () => {

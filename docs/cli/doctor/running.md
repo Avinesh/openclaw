@@ -285,6 +285,14 @@ after maintenance. A warning names the replaced PID and verified serving build.
 HTTP health alone does not prove recovery. A refused stop or unverified restoration
 records the failed phase and exact recovery commands in the update result.
 
+On Windows, Doctor can identify a Gateway with a 2026.4.21 lock through its
+registered service. The lock and the port listener must name the same service
+PID. Doctor checks that the process runs under the current account, matches
+the registered executable and arguments, and started before the lock was written.
+If the process exits and leaves a fresh lock file, Doctor waits for the remaining
+heartbeat window within its stop budget, then checks the lock, service and port
+again before repairing state.
+
 Legacy post-core convergence retains service maintenance custody while its fresh
 Doctor processes run, then restores the Gateway before publishing completion.
 An ordinary healthy Gateway still follows the parent's activation policy;

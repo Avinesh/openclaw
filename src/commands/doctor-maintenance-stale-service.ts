@@ -2,13 +2,20 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { inspectGatewayRestart } from "../cli/daemon-cli/restart-health.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { resolveUpdatedGatewayRestartPort } from "../cli/update-cli/update-command-service-plan.js";
+import { readGatewayRebindCommand } from "../daemon/service-rebind.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { readLegacyGatewayLockIdentity } from "../infra/gateway-lock-legacy.js";
+import {
+  GATEWAY_OWNER_HEARTBEAT_STALE_MS,
+  readLockHeartbeat,
+} from "../infra/gateway-lock-payload.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { probePortUsage } from "../infra/ports-probe.js";
 import { DoctorMaintenanceRefusalError, UpdateDoctorError } from "../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../infra/update-failure-facts.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { sleep } from "../utils/sleep.js";
 
 export type DoctorStaleGateway = {
   version: string;
@@ -59,7 +66,10 @@ export async function inspectStaleDoctorGateway(params: {
   const [version, buildId, serviceCommand] = await Promise.all([
     readPackageVersion(root),
     readBuiltGatewayBuildId(root),
-    service.readCommand(serviceEnv).catch(() => null),
+    (legacy?.windowsLegacyLockCreatedAt
+      ? readGatewayRebindCommand(service.readCommand, serviceEnv)
+      : service.readCommand(serviceEnv)
+    ).catch(() => null),
   ]);
   params.assertCurrent?.();
   if ((!version || !buildId) && !legacy) {
@@ -87,12 +97,24 @@ export async function inspectStaleDoctorGateway(params: {
     return undefined;
   }
   const pid = legacy?.pid ?? before.servicePid ?? health?.runtime.pid;
-  if (
-    before.serviceUpdateVerdict?.kind !== "owned" ||
-    !before.serviceEnv ||
-    !before.running ||
-    (legacy && (legacy.state !== "alive" || legacy.pid !== before.servicePid))
-  ) {
+  const ownedService =
+    before.serviceUpdateVerdict?.kind === "owned" &&
+    before.serviceEnv !== undefined &&
+    before.running &&
+    (!legacy || legacy.pid === before.servicePid);
+  let verifiedLock = !legacy || legacy.state === "alive";
+  if (ownedService && !verifiedLock && legacy?.windowsLegacyLockCreatedAt && serviceCommand) {
+    // April's lock cannot attest its process namespace. Identify the listener
+    // independently through the selected service's registered command.
+    const { windowsServiceOwnsListener } = await import("../daemon/schtasks-port-diagnostics.js");
+    verifiedLock = await windowsServiceOwnsListener(
+      port,
+      legacy.pid,
+      serviceCommand.programArguments,
+      legacy.windowsLegacyLockCreatedAt,
+    );
+  }
+  if (!ownedService || !verifiedLock) {
     throw doctorGatewayMaintenanceError({
       env,
       phase: "gateway-stop",
@@ -116,17 +138,46 @@ export async function assertStaleDoctorGatewayStopped(params: {
   env: NodeJS.ProcessEnv;
   /** Why the stop was skipped rather than attempted, when it was. */
   skipped?: string;
+  /** Remaining native stop budget, supplied only after the service was stopped. */
+  stopBudgetMs?: number;
+  signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<void> {
-  const runtime = await resolveGatewayService().readRuntime(params.env);
-  const port = await probePortUsage(params.stale.port);
-  const legacy = await readLegacyGatewayLockIdentity(params.env);
+  const deadline = performance.now() + (params.stopBudgetMs ?? 0);
+  const observe = async () => ({
+    runtime: await resolveGatewayService().readRuntime(params.env),
+    port: await probePortUsage(params.stale.port),
+    legacy: await readLegacyGatewayLockIdentity(params.env),
+  });
+  let { runtime, port, legacy } = await observe();
+  if (
+    (params.stopBudgetMs ?? 0) > 0 &&
+    runtime.status === "stopped" &&
+    !runtime.pid &&
+    port === "free" &&
+    legacy?.windowsLegacyLockCreatedAt &&
+    legacy.pid === params.stale.pid &&
+    isPidDefinitelyDead(legacy.pid)
+  ) {
+    // A terminated April Gateway can leave its tempfile behind. Wait only the
+    // remaining heartbeat window; the normal lock reader still decides death.
+    const heartbeat = readLockHeartbeat(legacy.path);
+    const age = heartbeat === undefined ? undefined : Date.now() - heartbeat;
+    if (age !== undefined && age >= 0 && age <= GATEWAY_OWNER_HEARTBEAT_STALE_MS) {
+      const remaining = GATEWAY_OWNER_HEARTBEAT_STALE_MS - Math.floor(age) + 1;
+      if (remaining <= deadline - performance.now()) {
+        await sleep(remaining, params.signal);
+        ({ runtime, port, legacy } = await observe());
+      }
+    }
+  }
   params.assertCurrent?.();
   if (runtime.status !== "stopped" || (runtime.pid ?? 0) > 0 || port !== "free" || legacy) {
     const observed = `service=${runtime.status}, PID=${runtime.pid ?? "none"}, port ${params.stale.port}=${port}, legacy lock owner=${legacy?.pid ?? "none"}`;
     const stale = `Stale Gateway PID ${params.stale.pid ?? "unknown"}`;
     // Only a running service, a busy port or a live lock shows the old Gateway still runs.
-    const stillRunning = runtime.status === "running" || port === "busy" || Boolean(legacy);
+    const stillRunning =
+      runtime.status === "running" || port === "busy" || legacy?.state === "alive";
     throw new Error(
       params.skipped
         ? `${stale} was not stopped: ${params.skipped} Observed: ${observed}.`

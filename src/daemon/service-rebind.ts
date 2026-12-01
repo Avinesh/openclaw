@@ -3,7 +3,23 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import { readServiceFileState } from "./service-stage.js";
-import type { GatewayServiceCommandConfig } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceEnv,
+  GatewayService,
+} from "./service-types.js";
+
+/** Compare the same registered definition at planning, publication and restoration.
+ * Windows discovers the selected Startup launchers only on a loaded-command read. */
+export function readGatewayRebindCommand(
+  readCommand: GatewayService["readCommand"],
+  env: GatewayServiceEnv,
+) {
+  return readCommand(env, {
+    requireEffective: true,
+    ...(process.platform === "win32" ? { requireLoaded: true } : {}),
+  });
+}
 
 export type GatewayServiceRebindReceipt = {
   before: string;

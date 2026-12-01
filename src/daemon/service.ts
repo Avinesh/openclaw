@@ -38,7 +38,7 @@ import {
 import { recoverForegroundGatewayForService } from "./service-foreground-recovery.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
-import { captureGatewayServiceRebind } from "./service-rebind.js";
+import { captureGatewayServiceRebind, readGatewayRebindCommand } from "./service-rebind.js";
 import { collectGatewayServiceStartRepairIssues } from "./service-start-repair.js";
 import { readGatewayServiceState } from "./service-state.js";
 import type {
@@ -53,6 +53,7 @@ import type {
 } from "./service-types.js";
 import {
   getGatewayServiceUpdateNativeCommand,
+  isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceUpdateAuthority,
 } from "./service-update-authority.js";
 import { readSystemdDefinitionMutationCapability } from "./systemd-definition-mutation.js";
@@ -329,7 +330,12 @@ function guardGatewayServiceMutation<
           assertCurrent();
           const result = readCommand
             ? await captureGatewayServiceRebind(
-                () => readCommand(args.env ?? process.env, { requireEffective: true }),
+                // Shipped update executors bind the effective-command fingerprint.
+                // Doctor binds the selected registration, including Windows Startup entries.
+                () =>
+                  isUpdateOwnedGatewayServiceCommand()
+                    ? readCommand(args.env ?? process.env, { requireEffective: true })
+                    : readGatewayRebindCommand(readCommand, args.env ?? process.env),
                 assertCurrent,
                 (preserveAutoStart) =>
                   mutate({

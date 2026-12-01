@@ -1,6 +1,10 @@
 import "./service-definition-backup.mocks.test-support.js";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { escapeXml } from "../shared/xml.js";
+import { quoteCmdScriptArg } from "./cmd-argv.js";
+import { resolveStartupEntryPath } from "./schtasks-layout.js";
 import { buildScheduledTaskXml } from "./schtasks-xml.js";
 import { auditGatewayServiceConfig } from "./service-audit.js";
 import { fixture, native } from "./service-definition-backup.test-support.js";
@@ -30,6 +34,36 @@ async function auditXml(f: Fixture, xml: string, env = f.env) {
   expect(native.task.mock.calls.every(([args]) => args[0] === "/Query")).toBe(true);
   return result;
 }
+
+it("audits an April Startup registration and preserves unrecognized login item edits", async () => {
+  const f = await fixture("win32");
+  const entry = resolveStartupEntryPath(f.env, "cmd");
+  const args = [
+    String.raw`C:\node.exe`,
+    String.raw`C:\April\dist\index.js`,
+    "gateway",
+    "--port",
+    "18789",
+  ];
+  const command = { programArguments: args, sourcePath: f.sourcePath, startupEntryPaths: [entry] };
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  const header = "@echo off\r\nrem OpenClaw Gateway (v2026.4.21)\r\n";
+  await fs.writeFile(f.sourcePath, header + args.join(" ") + "\r\n");
+  await fs.writeFile(
+    entry,
+    header + `start "" /min cmd.exe /d /c ${quoteCmdScriptArg(f.sourcePath)}\r\n`,
+  );
+  const audit = () =>
+    auditGatewayServiceConfig({ env: f.env, platform: "win32", command, expectedCommand: command });
+  const original = await audit();
+  expect(original.definitionDriftError).toBeUndefined();
+  expect(original.definitionDrift ?? []).toEqual([]);
+
+  await fs.appendFile(entry, "echo Local startup note\r\n");
+  expect((await audit()).definitionDrift).toEqual([
+    expect.objectContaining({ kind: "unknown-edit", sourcePath: entry }),
+  ]);
+});
 
 // Task Scheduler may omit these default-valued fields when exporting a registered task.
 function omitDefaults(xml: string): string {
